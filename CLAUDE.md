@@ -88,4 +88,4 @@ The eval script must run at least 25 intents end to end and write results to `ev
 ## Status (2026-12-22)
 
 Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health), email/password auth with JWT, 32 passing tests.
-Not started: cart and order services, MCP server at `/mcp`, Genie agent, order-status simulator (`sim_seconds_per_stage`), frontend, eval script, deployment, git repo.
+Not started: cart and order services, MCP server at `/mcp`, Genie agent, order-status simulator (`sim_seconds_per_stage`), frontend, eval script, deployment.
