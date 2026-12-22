@@ -110,6 +110,7 @@ def test_signup_duplicate_email_case_insensitive(client):
     assert signup(client).status_code == 201
     r = signup(client, email="ASHA@example.COM")
     assert r.status_code == 409
+    assert r.json()["error"]["code"] == "EMAIL_TAKEN"
 
 
 @pytest.mark.parametrize("override", [
@@ -146,6 +147,8 @@ def test_login_wrong_password_and_unknown_email_look_the_same(client):
     unknown = client.post("/auth/login", json={"email": "nobody@example.com", "password": "nope-nope-1"})
     assert wrong.status_code == unknown.status_code == 401
     assert wrong.json() == unknown.json()
+    assert wrong.json()["error"]["code"] == "INVALID_CREDENTIALS"
+    assert wrong.headers["www-authenticate"] == unknown.headers["www-authenticate"] == "Bearer"
 
 
 def test_login_rejects_user_without_password(client):
@@ -189,3 +192,26 @@ def test_me_rejects_token_signed_with_other_secret(client):
 def test_me_rejects_token_for_deleted_user(client):
     tok = create_token("no-such-user", secret=TEST_SECRET, ttl_hours=1)
     assert client.get("/auth/me", headers={"Authorization": f"Bearer {tok}"}).status_code == 401
+
+
+# ---------- domain functions directly (what MCP tools will call) ----------
+
+def test_domain_signup_and_authenticate(test_db, settings_env):
+    from app import db as dbmod
+    from app.domain import auth
+    from app.domain.errors import DomainError
+
+    with dbmod.SessionLocal() as s:
+        user = auth.signup(s, email="d@example.com", password="pass-word-1", name="D",
+                           city="Mumbai", diet="jain", allergens=["dairy"])
+        assert (user.lat, user.lng) == (19.0760, 72.8777)
+        assert decode_token(auth.issue_token(user), secret=TEST_SECRET) == user.id
+
+        assert auth.authenticate(s, "d@example.com", "pass-word-1").id == user.id
+        with pytest.raises(DomainError) as e:
+            auth.authenticate(s, "d@example.com", "wrong-pass-1")
+        assert e.value.code == "INVALID_CREDENTIALS"
+        with pytest.raises(DomainError) as e:
+            auth.signup(s, email="d@example.com", password="pass-word-2", name="D2",
+                        city="Mumbai", diet="veg", allergens=[])
+        assert e.value.code == "EMAIL_TAKEN"

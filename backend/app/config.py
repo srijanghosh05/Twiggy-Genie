@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     high_value_threshold: int = 2000          # ₹; above this the user must confirm again
     confirmation_ttl_seconds: int = 300       # preview_order -> place_order window
     delivery_fee: int = 30                    # flat ₹ fee, kept simple
+    max_item_qty: int = 20                    # per dish in the cart
 
     # Order status simulator: seconds spent in each stage before moving on
     sim_seconds_per_stage: int = 30

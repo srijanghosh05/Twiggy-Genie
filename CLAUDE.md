@@ -24,10 +24,18 @@ backend/
     seed.py          # python -m app.seed  (idempotent, uses db.merge)
     main.py          # FastAPI app: CORS from settings, /health, routers; init_db() on startup
     deps.py          # get_current_user (Bearer JWT -> User)
-    routers/
+    routers/         # thin: parse request, call one domain function, return its result
       auth.py        # POST /auth/signup, POST /auth/login (both return a JWT), GET /auth/me
-    domain/
-      auth.py        # bcrypt hashing, JWT create/decode (HS256)
+      restaurants.py # GET /restaurants, GET /restaurants/{id}/menu
+      cart.py        # GET/DELETE /cart, POST /cart/items, PATCH/DELETE /cart/items/{dish_id}
+      orders.py      # POST /orders/preview, POST /orders, GET /orders, GET /orders/{id}
+    domain/          # business logic as plain functions f(db, user, ...): REST now, MCP tools next
+      auth.py        # bcrypt hashing, JWT (HS256), signup / authenticate / issue_token
+      errors.py      # DomainError(code, message, http_status) -> {"error": {"code", "message"}} via main.py
+      guards.py      # enforce_dish_rules (DIET/ALLERGEN, every reason), ensure_open (CLOSED)
+      catalog.py     # search_restaurants, get_menu (safe_for_me + blocked_reasons per dish)
+      cart.py        # get_cart, add_item, set_qty, remove_item, clear_cart, price_cart
+      orders.py      # preview_order, place_order (atomic confirmation claim), list_orders, get_order
       rules.py       # HARD guardrails: diet + allergen checks (fail closed)
       eta.py         # ETA = prep_minutes + travel time (haversine * 1.3 road factor, 20 km/h, +5 min pickup)
   data/              # restaurants.json (120), dishes.json (3000), intents.json (40). Identical to ../dataset/twiggy_genie_v1/
@@ -87,5 +95,5 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Status (2026-12-22)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health), email/password auth with JWT, 32 passing tests.
-Not started: cart and order services, MCP server at `/mcp`, Genie agent, order-status simulator (`sim_seconds_per_stage`), frontend, eval script, deployment.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, 74 passing tests.
+Not started: order cancellation, MCP server at `/mcp`, Genie agent, order-status simulator (`sim_seconds_per_stage`), frontend, eval script, deployment.

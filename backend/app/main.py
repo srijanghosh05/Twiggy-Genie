@@ -4,12 +4,14 @@
 """
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.db import init_db
-from app.routers import auth
+from app.domain.errors import DomainError
+from app.routers import auth, cart, orders, restaurants
 
 
 @asynccontextmanager
@@ -35,7 +37,13 @@ def create_app() -> FastAPI:
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    app.include_router(auth.router)
+    @app.exception_handler(DomainError)
+    async def domain_error(_: Request, exc: DomainError) -> JSONResponse:
+        headers = {"WWW-Authenticate": "Bearer"} if exc.http_status == 401 else None
+        return JSONResponse(status_code=exc.http_status, content=exc.to_dict(), headers=headers)
+
+    for module in (auth, restaurants, cart, orders):
+        app.include_router(module.router)
     return app
 
 

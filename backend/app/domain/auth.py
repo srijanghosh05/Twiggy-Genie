@@ -1,8 +1,20 @@
-"""Password hashing and JWT helpers. Pure functions, no FastAPI or DB."""
+"""Accounts: password hashing, JWTs, signup and login.
+
+Hashing and token helpers are pure. signup/authenticate take a Session and raise
+DomainError, like the rest of app/domain, so routers stay thin.
+"""
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
 import jwt
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.domain.errors import DomainError
+from app.domain.eta import city_centre
+from app.models import User
 
 ALGORITHM = "HS256"
 BCRYPT_MAX_BYTES = 72  # bcrypt ignores (bcrypt>=5: rejects) anything past 72 bytes
@@ -44,3 +56,50 @@ def decode_token(token: str, *, secret: str) -> str:
     if not isinstance(sub, str) or not sub:
         raise InvalidToken("bad subject")
     return sub
+
+
+# ---------- accounts (DB) ----------
+
+_EMAIL_TAKEN = "An account with this email already exists"
+_BAD_LOGIN = "Incorrect email or password"
+
+
+def issue_token(user: User) -> str:
+    s = get_settings()
+    return create_token(user.id, secret=s.jwt_secret, ttl_hours=s.jwt_ttl_hours)
+
+
+def signup(
+    db: Session, *, email: str, password: str, name: str, city: str, diet: str,
+    allergens: list[str], address: str = "", lat: float | None = None,
+    lng: float | None = None, default_budget: int = 500,
+) -> User:
+    """Create a user from already-validated input (email lowercased, city canonical,
+    diet and allergens normalised). Missing coordinates default to the city centre."""
+    if db.scalar(select(User.id).where(User.email == email)):
+        raise DomainError("EMAIL_TAKEN", _EMAIL_TAKEN)
+    if lat is None or lng is None:
+        lat, lng = city_centre(city)
+    user = User(
+        email=email, password_hash=hash_password(password), name=name, city=city,
+        address=address, lat=lat, lng=lng, diet=diet, allergens=allergens,
+        default_budget=default_budget,
+    )
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError:  # lost a race with a concurrent signup for the same email
+        db.rollback()
+        raise DomainError("EMAIL_TAKEN", _EMAIL_TAKEN) from None
+    return user
+
+
+def authenticate(db: Session, email: str, password: str) -> User:
+    """Return the user, or raise INVALID_CREDENTIALS. Unknown email, wrong password and
+    password-less (eval/token) users all get the same error, after the same bcrypt work."""
+    user = db.scalar(select(User).where(User.email == email))
+    stored = user.password_hash if user and user.password_hash else DUMMY_HASH
+    ok = verify_password(password, stored)
+    if not (user and user.password_hash and ok):
+        raise DomainError("INVALID_CREDENTIALS", _BAD_LOGIN)
+    return user

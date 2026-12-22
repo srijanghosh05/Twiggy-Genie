@@ -1,23 +1,17 @@
-"""Email/password signup and login. Both return a bearer JWT."""
+"""Email/password signup and login. Both return a bearer JWT.
+
+This module only validates input; account logic lives in app.domain.auth."""
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, status
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
 from app.db import get_db
 from app.deps import get_current_user
-from app.domain.auth import (
-    BCRYPT_MAX_BYTES,
-    DUMMY_HASH,
-    create_token,
-    hash_password,
-    verify_password,
-)
-from app.domain.eta import canonical_city, city_centre
+from app.domain import auth
+from app.domain.auth import BCRYPT_MAX_BYTES
+from app.domain.eta import canonical_city
 from app.domain.rules import ALLERGENS, DIETS, normalize_allergen
 from app.models import User
 
@@ -110,42 +104,18 @@ class TokenOut(BaseModel):
     user: UserOut
 
 
-def _token_for(user: User) -> TokenOut:
-    s = get_settings()
-    token = create_token(user.id, secret=s.jwt_secret, ttl_hours=s.jwt_ttl_hours)
-    return TokenOut(access_token=token, user=UserOut.model_validate(user))
+def _token_out(user: User) -> TokenOut:
+    return TokenOut(access_token=auth.issue_token(user), user=UserOut.model_validate(user))
 
 
 @router.post("/signup", response_model=TokenOut, status_code=status.HTTP_201_CREATED)
 def signup(body: SignupIn, db: Session = Depends(get_db)) -> TokenOut:
-    if db.scalar(select(User.id).where(User.email == body.email)):
-        raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists")
-    lat, lng = (body.lat, body.lng) if body.lat is not None else city_centre(body.city)
-    user = User(
-        email=body.email, password_hash=hash_password(body.password), name=body.name,
-        city=body.city, address=body.address, lat=lat, lng=lng, diet=body.diet,
-        allergens=body.allergens, default_budget=body.default_budget,
-    )
-    db.add(user)
-    try:
-        db.commit()
-    except IntegrityError:  # lost a race with a concurrent signup for the same email
-        db.rollback()
-        raise HTTPException(status.HTTP_409_CONFLICT, "An account with this email already exists") from None
-    return _token_for(user)
+    return _token_out(auth.signup(db, **body.model_dump()))
 
 
 @router.post("/login", response_model=TokenOut)
 def login(body: LoginIn, db: Session = Depends(get_db)) -> TokenOut:
-    user = db.scalar(select(User).where(User.email == body.email))
-    stored = user.password_hash if user and user.password_hash else DUMMY_HASH
-    ok = verify_password(body.password, stored)
-    if not (user and user.password_hash and ok):
-        raise HTTPException(
-            status.HTTP_401_UNAUTHORIZED, "Incorrect email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    return _token_for(user)
+    return _token_out(auth.authenticate(db, body.email, body.password))
 
 
 @router.get("/me", response_model=UserOut)
