@@ -22,7 +22,12 @@ backend/
     db.py            # engine, SessionLocal, init_db(), get_db() dependency, session_scope()
     models.py        # User, Restaurant, Dish, Cart, CartItem, Confirmation, Order
     seed.py          # python -m app.seed  (idempotent, uses db.merge)
+    main.py          # FastAPI app: CORS from settings, /health, routers; init_db() on startup
+    deps.py          # get_current_user (Bearer JWT -> User)
+    routers/
+      auth.py        # POST /auth/signup, POST /auth/login (both return a JWT), GET /auth/me
     domain/
+      auth.py        # bcrypt hashing, JWT create/decode (HS256)
       rules.py       # HARD guardrails: diet + allergen checks (fail closed)
       eta.py         # ETA = prep_minutes + travel time (haversine * 1.3 road factor, 20 km/h, +5 min pickup)
   data/              # restaurants.json (120), dishes.json (3000), intents.json (40). Identical to ../dataset/twiggy_genie_v1/
@@ -80,7 +85,7 @@ The eval script must run at least 25 intents end to end and write results to `ev
 - The EC2 box is small (about 1 GB RAM): build the frontend locally and upload `dist/`; don't run `npm run build` on the server.
 - Use cheap OpenRouter models in tests and evals unless asked otherwise, and mock the LLM in unit tests.
 
-## Status (2026-12-21)
+## Status (2026-12-22)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, 6 passing tests.
-Not started: `app/main.py` (FastAPI app + routes), auth, cart and order services, MCP server at `/mcp`, Genie agent, order-status simulator (`sim_seconds_per_stage`), frontend, eval script, deployment, git repo.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health), email/password auth with JWT, 32 passing tests.
+Not started: cart and order services, MCP server at `/mcp`, Genie agent, order-status simulator (`sim_seconds_per_stage`), frontend, eval script, deployment, git repo.
