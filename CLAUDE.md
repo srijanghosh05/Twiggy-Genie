@@ -3,6 +3,9 @@
 Order food from any AI assistant over MCP. Srijan's project for AccioJob's **India AI Open, Round 2 (AI Engineer, Build)**.
 It is graded by automated tests and an intent-based eval, so correctness and safety matter more than features.
 
+> The organiser's brief is in `docs/BRIEF.md`; its "Required contract" section overrides anything else.
+
+
 ## Stack
 
 - **Backend:** Python 3.10+, FastAPI, SQLAlchemy 2.0 (typed `Mapped[...]` models), pydantic-settings
