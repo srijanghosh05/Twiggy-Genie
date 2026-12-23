@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from mcp.server.transport_security import TransportSecuritySettings
 
-from app.config import get_settings
+from app.config import check_secrets, get_settings
 from app.db import init_db
 from app.domain.errors import DomainError
 from app.mcp_server.server import build_mcp_server
@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        check_secrets(get_settings())  # refuse to start with a weak JWT secret
         init_db()
         async with mcp.session_manager.run():
             yield

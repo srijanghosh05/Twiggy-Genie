@@ -16,11 +16,16 @@ Order food from any AI assistant over MCP. Built for India AI Open, Round 2.
 cd backend
 python -m venv .venv && .venv\Scripts\activate   # Windows (use source .venv/bin/activate on Linux/macOS)
 pip install -r requirements.txt
-copy .env.example .env                             # then edit values
+copy .env.example .env                             # then edit values (see below)
 python -m app.seed
 pytest
 uvicorn app.main:app --port 8000
 ```
+
+In `backend/.env`:
+
+- `JWT_SECRET`: at least 32 random characters. The server refuses to start without one (`python -c "import secrets; print(secrets.token_urlsafe(48))"`).
+- `GEMINI_API`: your Google Gemini API key, and `GEMINI_MODEL`: the Gemini model ID to use. Both are needed only by the Genie agent; the REST API and MCP server run without them.
 
 ## Connect over MCP
 

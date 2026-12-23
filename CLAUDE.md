@@ -12,7 +12,7 @@ It is graded by automated tests and an intent-based eval, so correctness and saf
 - **DB:** SQLite (`backend/twiggy.db`) for local dev and tests; Neon Postgres (`postgresql+psycopg://...`) in production
 - **Auth:** JWT (pyjwt) + bcrypt password hashes
 - **MCP:** `mcp` 2.x `MCPServer` (FastMCP was renamed in mcp 2), Streamable HTTP, stateless, JSON responses, mounted on the FastAPI app at exactly `/mcp`
-- **LLM (Genie agent):** OpenRouter via the `openai` SDK (`openrouter_base_url`), default model `google/gemini-2.5-flash`
+- **LLM (Genie agent):** Google Gemini API via the official `google-genai` SDK (`app/llm/gemini.py`); model set by `GEMINI_MODEL` (no default, never hard-coded), key in `GEMINI_API`
 - **Frontend (not created yet):** React + Vite in `frontend/`, dev server on `http://localhost:5173`
 - **Hosting:** AWS EC2 (small instance, about $22 of credit, so keep it cheap)
 
@@ -21,7 +21,7 @@ It is graded by automated tests and an intent-based eval, so correctness and saf
 ```
 backend/
   app/
-    config.py        # Settings from env / backend/.env (all tunables live here)
+    config.py        # Settings from env / backend/.env (all tunables live here); check_secrets() for startup
     db.py            # engine, SessionLocal, init_db(), get_db() dependency, session_scope()
     models.py        # User, Restaurant, Dish, Cart, CartItem, Confirmation, Order
     seed.py          # python -m app.seed  (idempotent, uses db.merge)
@@ -33,6 +33,8 @@ backend/
       restaurants.py # GET /restaurants (filters below), GET /restaurants/{id}/menu
       cart.py        # GET/DELETE /cart, POST /cart/items, PATCH/DELETE /cart/items/{dish_id}
       orders.py      # POST /orders/preview, POST /orders, GET /orders, GET /orders/{id}, POST /orders/{id}/cancel
+    llm/
+      gemini.py      # get_client(), generate() / stream() -> text, function calls, token usage; auto function calling off
     mcp_server/      # thin MCP layer: auth from bearer token, one domain call per tool
       server.py      # build_mcp_server(): 13 tools, DomainError -> tool error "CODE: message"
       schemas.py     # Pydantic output models (typed output schemas); description_untrusted
@@ -142,11 +144,13 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Secrets and cost
 
-- `.env` holds `DATABASE_URL`, `JWT_SECRET`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `CORS_ORIGINS`, `MCP_ALLOWED_HOSTS`. Never commit it, print it, or paste key values into code, logs or chat. Update `.env.example` (placeholders only) when you add a variable.
+- `.env` holds `DATABASE_URL`, `JWT_SECRET`, `GEMINI_API`, `GEMINI_MODEL`, `CORS_ORIGINS`, `MCP_ALLOWED_HOSTS`. Never commit it, print it, or paste key values into code, logs or chat. Update `.env.example` (placeholders only) when you add a variable.
 - The EC2 box is small (about 1 GB RAM): build the frontend locally and upload `dist/`; don't run `npm run build` on the server.
-- Use cheap OpenRouter models in tests and evals unless asked otherwise, and mock the LLM in unit tests.
+- Use cheap Gemini models in tests and evals unless asked otherwise, and mock the LLM in unit tests.
+- The app refuses to start (in the lifespan) if `JWT_SECRET` is the default or shorter than 32 characters. The Gemini settings are checked only when `app/llm` is used, so the API and MCP server run without them.
+- Gemini usage: `output_tokens` includes thinking tokens (billed as output); use it for eval cost.
 
 ## Status (2026-12-23)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), 147 passing tests.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, 163 passing tests.
 Not started: Genie agent, frontend, eval script, deployment.

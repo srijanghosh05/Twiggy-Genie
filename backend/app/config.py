@@ -5,6 +5,8 @@ from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_JWT_SECRET = "change-me-in-production"
+MIN_JWT_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -14,7 +16,7 @@ class Settings(BaseSettings):
     # e.g. postgresql+psycopg://user:pass@host/db?sslmode=require
     database_url: str = f"sqlite:///{BACKEND_DIR / 'twiggy.db'}"
 
-    jwt_secret: str = "change-me-in-production"
+    jwt_secret: str = DEFAULT_JWT_SECRET  # refused at startup; see check_secrets
     jwt_ttl_hours: int = 24 * 7
 
     data_dir: Path = BACKEND_DIR / "data"
@@ -28,10 +30,10 @@ class Settings(BaseSettings):
     # Order status simulator: seconds spent in each stage before moving on
     sim_seconds_per_stage: int = 30
 
-    # LLM (Genie agent) via OpenRouter
-    openrouter_api_key: str = ""
-    openrouter_model: str = "google/gemini-2.5-flash"
-    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    # LLM (Genie agent) via Google's Gemini API. Env: GEMINI_API, GEMINI_MODEL.
+    # Both empty by default; only app/llm checks them, when the client is used.
+    gemini_api: str = ""
+    gemini_model: str = ""
 
     cors_origins: str = "http://localhost:5173"
 
@@ -43,3 +45,14 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def check_secrets(settings: Settings) -> None:
+    """Called from the FastAPI lifespan (not at import): refuse to start with a weak JWT secret."""
+    secret = settings.jwt_secret
+    if secret == DEFAULT_JWT_SECRET or len(secret) < MIN_JWT_SECRET_LENGTH:
+        raise RuntimeError(
+            f"JWT_SECRET is the built-in default or shorter than {MIN_JWT_SECRET_LENGTH} characters. "
+            "Set a long random JWT_SECRET in backend/.env, e.g. "
+            "python -c \"import secrets; print(secrets.token_urlsafe(48))\""
+        )
