@@ -69,6 +69,8 @@ def preview_order(db: Session, user: User) -> dict:
     out = {
         "confirmation_id": conf.id, **priced, "address": delivery_address(user),
         "expires_at": conf.expires_at.isoformat(), "high_value": conf.high_value,
+        # Budget is advisory: reported so the assistant can ask, never enforced here.
+        "budget": user.default_budget, "over_budget": conf.total > user.default_budget,
     }
     if conf.high_value:
         out["message"] = (f"Total ₹{conf.total} is over ₹{s.high_value_threshold}. Ask the user to "
@@ -154,6 +156,7 @@ def order_out(o: Order, now: datetime | None = None) -> dict:
         "subtotal": o.subtotal, "delivery_fee": o.delivery_fee, "total": o.total,
         "address": o.address, "eta_minutes": o.eta_minutes,
         "placed_at": as_utc(o.placed_at).isoformat(),
+        "estimated_delivery_at": (as_utc(o.placed_at) + timedelta(minutes=o.eta_minutes)).isoformat(),
         "status": status, "timeline": timeline,
     }
 

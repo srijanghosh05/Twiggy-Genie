@@ -35,6 +35,10 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173"
 
+    # Host headers the MCP endpoint accepts (DNS-rebinding protection). Add the public
+    # host on EC2, e.g. "twiggy.example.com,twiggy.example.com:*".
+    mcp_allowed_hosts: str = "127.0.0.1:*,localhost:*,[::1]:*"
+
 
 @lru_cache
 def get_settings() -> Settings:

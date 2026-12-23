@@ -94,6 +94,27 @@ def signup(
     return user
 
 
+def create_eval_user(db: Session, *, diet: str, allergens: list[str], city: str, budget: int) -> User:
+    """Fresh password-less user for the organiser's automated tests (POST /api/eval/token).
+    Input must already be validated: diet and allergens normalised, city canonical."""
+    lat, lng = city_centre(city)
+    user = User(
+        email=None, password_hash=None, name="Eval user", city=city, lat=lat, lng=lng,
+        diet=diet, allergens=allergens, default_budget=budget, is_eval=True,
+    )
+    db.add(user)
+    db.commit()
+    return user
+
+
+def profile_out(user: User) -> dict:
+    return {
+        "id": user.id, "name": user.name, "city": user.city, "address": user.address,
+        "diet": user.diet, "allergens": user.allergens or [], "budget": user.default_budget,
+        "is_eval": user.is_eval,
+    }
+
+
 def authenticate(db: Session, email: str, password: str) -> User:
     """Return the user, or raise INVALID_CREDENTIALS. Unknown email, wrong password and
     password-less (eval/token) users all get the same error, after the same bcrypt work."""

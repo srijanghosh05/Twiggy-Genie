@@ -19,4 +19,39 @@ pip install -r requirements.txt
 copy .env.example .env                             # then edit values
 python -m app.seed
 pytest
+uvicorn app.main:app --port 8000
 ```
+
+## Connect over MCP
+
+The MCP server is at `http://localhost:8000/mcp` (Streamable HTTP, stateless). Every user has their own bearer token.
+
+**1. Get a test token.** `POST /api/eval/token` creates a fresh user with the profile you send and returns `{"token": "..."}`:
+
+```bash
+curl -X POST http://localhost:8000/api/eval/token -H "Content-Type: application/json" -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
+`diet` is `veg`, `jain`, `eggetarian` or `nonveg` (`non-veg` also works). `city` is one of Bengaluru, Mumbai, Delhi, Hyderabad, Chennai or Pune (Bangalore, Bombay, New Delhi and Madras work too). `budget` is in rupees and defaults to 500.
+
+**2. Connect Claude Code:**
+
+```bash
+claude mcp add --transport http twiggy http://localhost:8000/mcp --header "Authorization: Bearer <token>"
+```
+
+**3. Or test with MCP Inspector:**
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+In the Inspector, choose transport **Streamable HTTP**, URL `http://localhost:8000/mcp`, add the header `Authorization: Bearer <token>`, then **Connect** and open **Tools**.
+
+**Tools:** `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`, plus `get_profile`, `update_cart_item`, `remove_from_cart`, `clear_cart` and `list_orders`. Every tool has typed input and output schemas.
+
+**How ordering works:** `preview_order` places nothing. It returns the items, total, ETA and a confirmation id that is valid for 5 minutes. `place_order` needs that id and fails if it is missing, expired, already used, belongs to another user, or the cart changed since the preview. Above ₹2000 it also needs `confirm_high_value=true`, which the assistant should send only after asking the user again.
+
+Refused calls come back as tool errors with a code, for example `ALLERGEN: ...`, `DIET: ...`, `CLOSED: ...` or `UNAUTHORIZED: ...`.
+
+**Deploying:** add your public host to `MCP_ALLOWED_HOSTS` in `backend/.env` (for example `twiggy.example.com`), or requests to `/mcp` are rejected with 421.

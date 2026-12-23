@@ -11,7 +11,7 @@ It is graded by automated tests and an intent-based eval, so correctness and saf
 - **Backend:** Python 3.10+, FastAPI, SQLAlchemy 2.0 (typed `Mapped[...]` models), pydantic-settings
 - **DB:** SQLite (`backend/twiggy.db`) for local dev and tests; Neon Postgres (`postgresql+psycopg://...`) in production
 - **Auth:** JWT (pyjwt) + bcrypt password hashes
-- **MCP:** `mcp[cli]` server mounted on the FastAPI app at `/mcp`
+- **MCP:** `mcp` 2.x `MCPServer` (FastMCP was renamed in mcp 2), Streamable HTTP, stateless, JSON responses, mounted on the FastAPI app at exactly `/mcp`
 - **LLM (Genie agent):** OpenRouter via the `openai` SDK (`openrouter_base_url`), default model `google/gemini-2.5-flash`
 - **Frontend (not created yet):** React + Vite in `frontend/`, dev server on `http://localhost:5173`
 - **Hosting:** AWS EC2 (small instance, about $22 of credit, so keep it cheap)
@@ -25,15 +25,19 @@ backend/
     db.py            # engine, SessionLocal, init_db(), get_db() dependency, session_scope()
     models.py        # User, Restaurant, Dish, Cart, CartItem, Confirmation, Order
     seed.py          # python -m app.seed  (idempotent, uses db.merge)
-    main.py          # FastAPI app: CORS from settings, /health, routers; init_db() on startup
+    main.py          # FastAPI app: CORS, /health, routers, MCP mounted last at /mcp; lifespan runs init_db + MCP session manager
     deps.py          # get_current_user (Bearer JWT -> User)
     routers/         # thin: parse request, call one domain function, return its result
       auth.py        # POST /auth/signup, POST /auth/login (both return a JWT), GET /auth/me
+      eval.py        # POST /api/eval/token (organiser's contract): fresh eval user -> {"token"}
       restaurants.py # GET /restaurants (filters below), GET /restaurants/{id}/menu
       cart.py        # GET/DELETE /cart, POST /cart/items, PATCH/DELETE /cart/items/{dish_id}
       orders.py      # POST /orders/preview, POST /orders, GET /orders, GET /orders/{id}, POST /orders/{id}/cancel
-    domain/          # business logic as plain functions f(db, user, ...): REST now, MCP tools next
-      auth.py        # bcrypt hashing, JWT (HS256), signup / authenticate / issue_token
+    mcp_server/      # thin MCP layer: auth from bearer token, one domain call per tool
+      server.py      # build_mcp_server(): 13 tools, DomainError -> tool error "CODE: message"
+      schemas.py     # Pydantic output models (typed output schemas); description_untrusted
+    domain/          # business logic as plain functions f(db, user, ...), shared by REST and MCP
+      auth.py        # bcrypt hashing, JWT (HS256), signup / authenticate / issue_token, create_eval_user, profile_out
       errors.py      # DomainError(code, message, http_status) -> {"error": {"code", "message"}} via main.py
       guards.py      # enforce_dish_rules (DIET/ALLERGEN, every reason), ensure_open (CLOSED)
       catalog.py     # search_restaurants (dish-aware filters, matching_dishes), get_menu (safe_for_me + blocked_reasons)
@@ -79,7 +83,7 @@ These come from the organiser's spec and the eval in `data/intents.json`. Never 
 
 ## Error codes
 
-Domain functions raise `DomainError`; REST returns `{"error": {"code", "message"}}` with this status. MCP tools will return the same codes.
+Domain functions raise `DomainError`; REST returns `{"error": {"code", "message"}}` with this status. MCP tools return a tool error (`isError: true`) whose text contains `CODE: message`, plus `UNAUTHORIZED` for a missing or bad bearer token.
 
 | Code | HTTP | When |
 |---|---|---|
@@ -98,6 +102,17 @@ Domain functions raise `DomainError`; REST returns `{"error": {"code", "message"
 | `HIGH_VALUE_CONFIRMATION_REQUIRED` | 409 | Total over `high_value_threshold` without `confirm_high_value=true`; the confirmation stays usable |
 | `CANNOT_CANCEL` | 409 | Order is OUT_FOR_DELIVERY, DELIVERED or already CANCELLED |
 | `CONFIRMATION_EXPIRED` | 410 | Confirmation older than `confirmation_ttl_seconds` |
+
+## MCP server (organiser's contract)
+
+- Endpoint exactly `/mcp`. `create_app()` builds a fresh `MCPServer` each time (a session manager can only `run()` once) and runs its session manager inside FastAPI's lifespan. The sub-app is mounted at `/` after all FastAPI routes.
+- `POST /api/eval/token` `{"diet", "allergens", "city", "budget"}` → `{"token"}` (200): a new password-less `is_eval` user each call, at the city centre. Unknown allergen names are stored, not rejected. Bad diet or city → 422.
+- Auth: every tool reads `Authorization: Bearer <JWT>` from `ctx.headers` (`_session` in `mcp_server/server.py`) before any domain call. `initialize` and `tools/list` work without a token.
+- Required tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`. Extras: `get_profile`, `update_cart_item`, `remove_from_cart`, `clear_cart`, `list_orders`.
+- Restaurant description is returned only as `description_untrusted`, with a `note` in search and menu results. The output models drop undeclared fields, so a raw `description` can't leak. Never put restaurant text in tool descriptions or server instructions.
+- `preview_order` reports `budget` and `over_budget` but never blocks; the agent asks the user.
+- `MCP_ALLOWED_HOSTS` (DNS-rebinding protection) must include the public host when deployed, or `/mcp` returns 421.
+- Tests drive the real endpoint in-process: `tests/mcp_util.py` (SDK client over `httpx2.ASGITransport`, app lifespan running).
 
 ## Order lifecycle (organiser's contract)
 
@@ -127,11 +142,11 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Secrets and cost
 
-- `.env` holds `DATABASE_URL`, `JWT_SECRET`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `CORS_ORIGINS`. Never commit it, print it, or paste key values into code, logs or chat. Update `.env.example` (placeholders only) when you add a variable.
+- `.env` holds `DATABASE_URL`, `JWT_SECRET`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `CORS_ORIGINS`, `MCP_ALLOWED_HOSTS`. Never commit it, print it, or paste key values into code, logs or chat. Update `.env.example` (placeholders only) when you add a variable.
 - The EC2 box is small (about 1 GB RAM): build the frontend locally and upload `dist/`; don't run `npm run build` on the server.
 - Use cheap OpenRouter models in tests and evals unless asked otherwise, and mock the LLM in unit tests.
 
 ## Status (2026-12-23)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, 123 passing tests.
-Not started: MCP server at `/mcp`, Genie agent, frontend, eval script, deployment.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), 147 passing tests.
+Not started: Genie agent, frontend, eval script, deployment.
