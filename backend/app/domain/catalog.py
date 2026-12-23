@@ -3,9 +3,10 @@
 Restaurant.description is untrusted text (some contain prompt injections). It is
 returned only as a plain data field; nothing here builds instructions from it.
 """
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.domain.errors import DomainError
 from app.domain.eta import canonical_city, haversine_km, travel_minutes
 from app.domain.guards import dish_violations
@@ -44,7 +45,8 @@ MAX_MATCHING_DISHES = 5
 
 
 def _check_filters(*, sort_by: str, max_price: int | None, min_rating: float | None,
-                   max_eta_minutes: int | None, min_spice: int | None) -> None:
+                   max_eta_minutes: int | None, min_spice: int | None, qty: int,
+                   max_total: int | None) -> None:
     def bad(msg: str):
         raise DomainError("INVALID_FILTER", msg)
 
@@ -58,6 +60,11 @@ def _check_filters(*, sort_by: str, max_price: int | None, min_rating: float | N
         bad("max_eta_minutes can't be negative")
     if min_spice is not None and not 0 <= min_spice <= 5:
         bad("min_spice must be between 0 and 5")
+    max_qty = get_settings().max_item_qty
+    if isinstance(qty, bool) or not isinstance(qty, int) or not 1 <= qty <= max_qty:
+        bad(f"qty must be a whole number from 1 to {max_qty}")
+    if max_total is not None and max_total < 0:
+        bad("max_total can't be negative")
 
 
 def search_restaurants(
@@ -65,14 +72,24 @@ def search_restaurants(
     q: str | None = None, open_only: bool = True, veg_only: bool = False,
     max_price: int | None = None, min_rating: float | None = None,
     max_eta_minutes: int | None = None, min_spice: int | None = None,
+    qty: int = 1, max_total: int | None = None,
     sort_by: str = "eta", limit: int = 50,
 ) -> list[dict]:
     """Restaurants with at least one dish that passes the dish filters AND is safe
     for this user (diet + allergens). Limits are inclusive. Per dish, ETA = prep
     time + travel from the restaurant to the user; a restaurant's ETA is its
-    fastest matching dish."""
+    fastest matching dish.
+
+    max_price is the per-dish price. max_total is the whole order: a dish matches only
+    if price * qty + delivery_fee <= max_total.
+
+    q matches the restaurant name or dish names (case-insensitive substring). For a
+    restaurant matched only by dish name, matching_dishes are the dishes whose name
+    matches, INCLUDING unsafe ones (safe_for_me false, with blocked_reasons), so the
+    caller can explain why "prawn curry" can't be ordered. Safe dishes come first, and
+    restaurants with a safe match are listed before those without."""
     _check_filters(sort_by=sort_by, max_price=max_price, min_rating=min_rating,
-                   max_eta_minutes=max_eta_minutes, min_spice=min_spice)
+                   max_eta_minutes=max_eta_minutes, min_spice=min_spice, qty=qty, max_total=max_total)
     try:
         city_name = canonical_city(city or user.city)
     except ValueError as e:
@@ -81,8 +98,11 @@ def search_restaurants(
     stmt = select(Restaurant).where(Restaurant.city == city_name)
     if cuisine and cuisine.strip():
         stmt = stmt.where(func.lower(Restaurant.cuisine) == cuisine.strip().lower())
-    if q and q.strip():
-        stmt = stmt.where(Restaurant.name.ilike(f"%{_escape_like(q.strip())}%", escape="\\"))
+    needle = q.strip().lower() if q and q.strip() else ""
+    if needle:
+        pattern = f"%{_escape_like(needle)}%"
+        dish_named = exists().where(Dish.restaurant_id == Restaurant.id, Dish.name.ilike(pattern, escape="\\"))
+        stmt = stmt.where(or_(Restaurant.name.ilike(pattern, escape="\\"), dish_named))
     if open_only:
         stmt = stmt.where(Restaurant.is_open.is_(True))
     if min_rating is not None:
@@ -98,6 +118,8 @@ def search_restaurants(
         dish_stmt = dish_stmt.where(Dish.price <= max_price)
     if min_spice is not None:
         dish_stmt = dish_stmt.where(Dish.spice_level >= min_spice)
+    if max_total is not None:
+        dish_stmt = dish_stmt.where(Dish.price * qty + get_settings().delivery_fee <= max_total)
     by_restaurant: dict[str, list[Dish]] = {}
     for d in db.scalars(dish_stmt):
         by_restaurant.setdefault(d.restaurant_id, []).append(d)
@@ -105,24 +127,34 @@ def search_restaurants(
     out = []
     for r in restaurants:
         distance, travel = _delivery(r, user)
-        matches = []
+        by_dish_name = bool(needle) and needle not in r.name.lower()
+        safe, unsafe = [], []
         for d in by_restaurant.get(r.id, []):
-            if dish_violations(user, d):
+            if by_dish_name and needle not in d.name.lower():
+                continue
+            reasons = [v.message for v in dish_violations(user, d)]
+            if reasons and not by_dish_name:
                 continue  # never offer a dish the user can't have
             eta = dish_eta(d, travel)
             if max_eta_minutes is not None and eta > max_eta_minutes:
                 continue
-            matches.append((eta, d))
-        if not matches:
+            (unsafe if reasons else safe).append((eta, d, reasons))
+        if not safe and not unsafe:
             continue
-        matches.sort(key=lambda m: (m[0], m[1].price, m[1].id))
+        def order(m):
+            return (m[0], m[1].price, m[1].id)
+        safe.sort(key=order)
+        unsafe.sort(key=order)
+        basis = safe or unsafe   # restaurant ETA / price come from safe dishes when there are any
         out.append({
-            **_restaurant_out(r, distance, matches[0][0]),  # fastest matching dish
-            "from_price": min(d.price for _, d in matches),
+            **_restaurant_out(r, distance, basis[0][0]),  # fastest matching dish
+            "from_price": min(d.price for _, d, _ in basis),
+            "has_safe_match": bool(safe),
             "matching_dishes": [{
                 "id": d.id, "name": d.name, "price": d.price, "spice_level": d.spice_level,
-                "veg_type": d.veg_type, "eta_minutes": eta, "safe_for_me": True,
-            } for eta, d in matches[:MAX_MATCHING_DISHES]],
+                "veg_type": d.veg_type, "eta_minutes": eta, "safe_for_me": not reasons,
+                "blocked_reasons": reasons,
+            } for eta, d, reasons in (safe + unsafe)[:MAX_MATCHING_DISHES]],
         })
 
     sort_keys = {
@@ -131,7 +163,7 @@ def search_restaurants(
         "price": lambda x: (x["from_price"], x["id"]),
         "distance": lambda x: (x["distance_km"], x["id"]),
     }
-    out.sort(key=sort_keys[sort_by])
+    out.sort(key=lambda x: (not x["has_safe_match"], sort_keys[sort_by](x)))
     return out[: max(1, min(limit, MAX_LIMIT))]
 
 

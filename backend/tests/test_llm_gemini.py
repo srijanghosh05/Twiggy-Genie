@@ -166,3 +166,114 @@ async def test_stream_not_configured(settings_env):
     with pytest.raises(gemini.LLMNotConfigured):
         async for _ in gemini.stream("hi", client=FakeClient(FakeModels())):
             pass
+
+
+# ---------- retries on transient API errors ----------
+
+from google.genai import errors as genai_errors  # noqa: E402
+
+
+def api_error(code: int) -> genai_errors.APIError:
+    status = {429: "RESOURCE_EXHAUSTED", 500: "INTERNAL", 503: "UNAVAILABLE", 400: "INVALID_ARGUMENT"}[code]
+    cls = genai_errors.ServerError if code >= 500 else genai_errors.ClientError
+    return cls(code, {"error": {"code": code, "message": "x", "status": status}})
+
+
+class FlakyModels:
+    """Each call takes the next step: an exception raised when the call is made, or a
+    list of chunks where an exception item is raised mid-stream."""
+
+    def __init__(self, *steps):
+        self.steps, self.calls = list(steps), 0
+
+    async def generate_content(self, **kwargs):
+        self.calls += 1
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+        return step
+
+    async def generate_content_stream(self, **kwargs):
+        self.calls += 1
+        step = self.steps.pop(0)
+        if isinstance(step, Exception):
+            raise step
+
+        async def gen():
+            for c in step:
+                if isinstance(c, Exception):
+                    raise c
+                yield c
+        return gen()
+
+
+@pytest.fixture
+def no_backoff(monkeypatch):
+    sleeps = []
+
+    async def fake_sleep(s):
+        sleeps.append(s)
+    monkeypatch.setattr(gemini, "RETRY_DELAYS", (1.0, 2.0))
+    monkeypatch.setattr(gemini.anyio, "sleep", fake_sleep)
+    return sleeps
+
+
+async def collect(gen):
+    return [x async for x in gen]
+
+
+def call_part(name):
+    return types.Part(function_call=types.FunctionCall(name=name, args={}))
+
+
+@pytest.mark.parametrize("code", [429, 500, 503])
+async def test_stream_retries_transient_errors_with_backoff(configured, no_backoff, code):
+    ok = [response([types.Part(text="Hi")], prompt=10, visible=2, total=12)]
+    models = FlakyModels(api_error(code), api_error(code), ok)
+    out = await collect(gemini.stream("hi", client=FakeClient(models)))
+    assert out[0] == "Hi" and out[-1].text == "Hi"
+    assert models.calls == 3 and no_backoff == [1.0, 2.0]
+
+
+async def test_failed_attempt_tokens_and_parts_are_not_counted(configured, no_backoff):
+    # attempt 1 streams a function call (no text) with usage, then dies mid-stream
+    first = [response([call_part("view_cart")], prompt=500, visible=50, total=550), api_error(503)]
+    second = [response([call_part("get_profile")], prompt=100, visible=7, total=107)]
+    out = await collect(gemini.stream("hi", client=FakeClient(FlakyModels(first, second))))
+    reply = out[-1]
+    assert [c.name for c in reply.function_calls] == ["get_profile"]
+    assert len(reply.content.parts) == 1
+    assert (reply.usage.input_tokens, reply.usage.output_tokens) == (100, 7)
+
+
+async def test_no_retry_after_text_was_streamed(configured, no_backoff):
+    models = FlakyModels([response([types.Part(text="Hel")]), api_error(503)],
+                         [response([types.Part(text="never")])])
+    got = []
+    with pytest.raises(gemini.LLMUnavailable):
+        async for x in gemini.stream("hi", client=FakeClient(models)):
+            got.append(x)
+    assert got == ["Hel"] and models.calls == 1 and no_backoff == []
+
+
+async def test_gives_up_after_three_tries(configured, no_backoff):
+    models = FlakyModels(api_error(503), api_error(503), api_error(503), [])
+    with pytest.raises(gemini.LLMUnavailable, match="503"):
+        await collect(gemini.stream("hi", client=FakeClient(models)))
+    assert models.calls == 3 and no_backoff == [1.0, 2.0]
+
+
+async def test_other_api_errors_are_not_retried(configured, no_backoff):
+    models = FlakyModels(api_error(400), [])
+    with pytest.raises(genai_errors.ClientError):
+        await collect(gemini.stream("hi", client=FakeClient(models)))
+    assert models.calls == 1 and no_backoff == []
+
+
+async def test_generate_retries_too(configured, no_backoff):
+    ok = response([types.Part(text="Hi")], prompt=3, visible=1, total=4)
+    models = FlakyModels(api_error(429), ok)
+    reply = await gemini.generate("hi", client=FakeClient(models))
+    assert reply.text == "Hi" and reply.usage.input_tokens == 3 and models.calls == 2
+    with pytest.raises(gemini.LLMUnavailable):
+        await gemini.generate("hi", client=FakeClient(FlakyModels(*[api_error(500)] * 3)))

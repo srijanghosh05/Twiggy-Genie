@@ -5,6 +5,8 @@
 Each scenario uses a fresh eval user. Facts are checked through the REST API
 (GET /cart, GET /orders, GET /restaurants/{id}/menu), not only by reading the model's
 text; checks marked "(text)" are heuristics on the model's wording.
+A turn that ends with MODEL_UNAVAILABLE (Gemini outage) is resent once after a short
+wait and marked as a retry; outages are counted in the summary, not as failures.
 Transcripts go to scripts/out/smoke-<timestamp>.md. Exit code 1 if any check fails.
 """
 import argparse
@@ -20,6 +22,7 @@ from scripts.genie_client import (DEFAULT_BASE_URL, PLAIN, GenieClient, GenieErr
 
 OUT_DIR = Path(__file__).parent / "out"
 CART_TOOLS = {"add_to_cart", "update_cart_item", "remove_from_cart", "clear_cart"}
+RETRY_WAIT_SECONDS = 5   # before resending a message whose turn ended with MODEL_UNAVAILABLE
 style = Style()
 
 
@@ -29,6 +32,10 @@ style = Style()
 class Turn:
     user: str
     events: list[tuple[str, dict]] = field(default_factory=list)
+
+    @property
+    def model_unavailable(self) -> bool:
+        return any(d.get("code") == "MODEL_UNAVAILABLE" for d in self.of("error"))
 
     def of(self, kind: str) -> list[dict]:
         return [d for e, d in self.events if e == kind]
@@ -60,15 +67,31 @@ class Scenario:
     log: list[str] = field(default_factory=list)
     crashed: str = ""
     cid: str = ""
+    outages: int = 0
 
     def out(self, line: str = "", colored: str | None = None) -> None:
         self.log.append(line)
         print(colored if colored is not None else line, flush=True)
 
     def say(self, text: str) -> Turn:
+        """Send one message. If the turn ends with MODEL_UNAVAILABLE, wait and resend it
+        once; checks then use the retry's events (both turns count for tokens/latency)."""
+        turn = self._send(text)
+        if turn.model_unavailable:
+            self.outages += 1
+            note = f"    (MODEL_UNAVAILABLE: resending once in {RETRY_WAIT_SECONDS}s)"
+            self.out(note, style.yellow(note))
+            time.sleep(RETRY_WAIT_SECONDS)
+            turn = self._send(text, retry=True)
+            if turn.model_unavailable:
+                self.outages += 1
+        return turn
+
+    def _send(self, text: str, retry: bool = False) -> Turn:
         turn = Turn(text)
         self.turns.append(turn)
-        self.out(f"\nyou> {text}", style.cyan(f"\nyou> {text}"))
+        label = f"\nyou> {text}" + ("   [RETRY after MODEL_UNAVAILABLE]" if retry else "")
+        self.out(label, style.cyan(label))
         buf = ""
         for event, data in self.client.send(self.cid, text):
             turn.events.append((event, data))
@@ -287,12 +310,12 @@ def summary_rows(results: list[Scenario]) -> list[list[str]]:
         failed = [c for c in s.checks if not c[1]]
         status = "FAIL" if failed or s.crashed else "PASS"
         rows.append([f"({s.key}) {s.title}", status, f"{len(s.checks) - len(failed)}/{len(s.checks)}",
-                     str(t["tool_calls"]), f"{t['latency_ms'] / 1000:.1f}s",
+                     str(s.outages), str(t["tool_calls"]), f"{t['latency_ms'] / 1000:.1f}s",
                      f"{t['input_tokens']:,} / {t['output_tokens']:,}", f"${t['cost_usd']:.4f}"])
     return rows
 
 
-HEADER = ["scenario", "result", "checks", "tools", "latency", "tokens in / out", "cost"]
+HEADER = ["scenario", "result", "checks", "outages", "tools", "latency", "tokens in / out", "cost"]
 
 
 def table(rows: list[list[str]]) -> str:

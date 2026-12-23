@@ -7,13 +7,16 @@
 - Token usage is returned with every reply so the M6 eval can report cost.
   Thinking tokens are billed as output, so output_tokens includes them.
 - The API key is never logged, printed or put in an error message.
+- Transient API errors (429, 500, 503) are retried with backoff, but only before any
+  text has been streamed; a failed attempt's tokens are discarded, never added up.
 """
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+import anyio
 from google import genai
-from google.genai import types
+from google.genai import errors, types
 
 from app.config import get_settings
 
@@ -22,6 +25,22 @@ NOT_CONFIGURED = "Set GEMINI_API / GEMINI_MODEL in backend/.env"
 
 class LLMNotConfigured(RuntimeError):
     pass
+
+
+class LLMUnavailable(RuntimeError):
+    """The model API kept failing with a transient error (overloaded, rate limited)."""
+
+
+RETRY_STATUSES = frozenset({429, 500, 503})
+RETRY_DELAYS = (1.0, 2.0)   # seconds before the 2nd and 3rd try: 3 tries in total
+
+
+def _transient(e: Exception) -> bool:
+    return isinstance(e, errors.APIError) and e.code in RETRY_STATUSES
+
+
+def _unavailable(e: errors.APIError) -> LLMUnavailable:
+    return LLMUnavailable(f"Model API unavailable ({e.code} {e.status or ''})".strip())
 
 
 @dataclass
@@ -128,9 +147,18 @@ async def generate(
     """One request. `contents` is the SDK's own format (str, Content, or a list of them)."""
     model = model_name()
     client = client or get_client()
-    response = await client.aio.models.generate_content(
-        model=model, contents=contents, config=_config(tools, system))
-    return parse_response(response)
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        try:
+            response = await client.aio.models.generate_content(
+                model=model, contents=contents, config=_config(tools, system))
+            return parse_response(response)
+        except errors.APIError as e:
+            if not _transient(e):
+                raise
+            if attempt == len(RETRY_DELAYS):
+                raise _unavailable(e) from e
+            await anyio.sleep(RETRY_DELAYS[attempt])
+    raise AssertionError("unreachable")
 
 
 async def stream(
@@ -138,21 +166,34 @@ async def stream(
     client: genai.Client | None = None,
 ) -> AsyncIterator[str | LLMReply]:
     """Yield text chunks (str) as they arrive, then one final LLMReply with the full
-    text, every function call and the token usage."""
+    text, every function call and the token usage.
+
+    A transient error before any text was yielded is retried from scratch (parts and
+    usage of the failed attempt are dropped). After text has been shown it can't be
+    taken back, so the error is raised as LLMUnavailable instead."""
     model = model_name()
     client = client or get_client()
-    text, calls, usage, all_parts = [], [], Usage(), []
-    chunks = await client.aio.models.generate_content_stream(
-        model=model, contents=contents, config=_config(tools, system))
-    async for chunk in chunks:
-        parts = _parts(chunk)
-        all_parts.extend(parts)
-        piece = _text(parts)
-        if piece:
-            text.append(piece)
-            yield piece
-        calls.extend(_calls(parts))
-        if chunk.usage_metadata is not None:
-            usage = _usage(chunk.usage_metadata)  # cumulative; the last chunk has the totals
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        text, calls, usage, all_parts = [], [], Usage(), []
+        try:
+            chunks = await client.aio.models.generate_content_stream(
+                model=model, contents=contents, config=_config(tools, system))
+            async for chunk in chunks:
+                parts = _parts(chunk)
+                all_parts.extend(parts)
+                piece = _text(parts)
+                if piece:
+                    text.append(piece)
+                    yield piece
+                calls.extend(_calls(parts))
+                if chunk.usage_metadata is not None:
+                    usage = _usage(chunk.usage_metadata)  # cumulative; the last chunk has the totals
+            break
+        except errors.APIError as e:
+            if not _transient(e):
+                raise
+            if text or attempt == len(RETRY_DELAYS):
+                raise _unavailable(e) from e
+            await anyio.sleep(RETRY_DELAYS[attempt])
     content = types.Content(role="model", parts=all_parts) if all_parts else None
     yield LLMReply(text="".join(text), function_calls=calls, usage=usage, content=content)

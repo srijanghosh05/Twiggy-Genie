@@ -68,3 +68,32 @@ def test_client_against_the_app(genie):  # noqa: F811
         list(c.send(cid, "hi"))
     with pytest.raises(GenieError, match="rejected the token"):
         c.get("/cart")
+
+
+def test_smoke_resends_once_after_model_unavailable(monkeypatch):
+    from scripts import genie_smoke
+
+    busy = [("text_delta", {"text": "busy"}), ("error", {"code": "MODEL_UNAVAILABLE", "message": "busy"}),
+            ("done", {"tool_calls": 0, "latency_ms": 10})]
+    fine = [("text_delta", {"text": "Hi!"}), ("done", {"tool_calls": 0, "latency_ms": 20})]
+
+    class FakeClient:
+        def __init__(self, replies):
+            self.replies, self.sent = list(replies), []
+
+        def send(self, cid, text):
+            self.sent.append(text)
+            return iter(self.replies.pop(0))
+
+    monkeypatch.setattr(genie_smoke, "RETRY_WAIT_SECONDS", 0)
+    s = genie_smoke.Scenario("x", "t", {}, FakeClient([busy, fine]))
+    turn = s.say("yes")
+    assert turn.text == "Hi!" and s.client.sent == ["yes", "yes"] and s.outages == 1
+    assert any("[RETRY after MODEL_UNAVAILABLE]" in line for line in s.log)
+    assert genie_smoke.totals(s)["latency_ms"] == 30   # both attempts count
+    row = genie_smoke.summary_rows([s])[0]
+    assert row[1] == "PASS" and row[3] == "1"
+
+    # only one resend: a second outage is counted and the turn is returned as is
+    s2 = genie_smoke.Scenario("y", "t", {}, FakeClient([busy, busy, fine]))
+    assert s2.say("yes").model_unavailable and s2.outages == 2 and len(s2.client.sent) == 2

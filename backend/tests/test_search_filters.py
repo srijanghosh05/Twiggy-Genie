@@ -43,7 +43,10 @@ def test_result_shape_and_eta_per_dish(seeded_client):
         for d in md:
             assert d["eta_minutes"] == dishes[d["id"]].prep_minutes + travel
             assert d["safe_for_me"] is True
-            assert set(d) == {"id", "name", "price", "spice_level", "veg_type", "eta_minutes", "safe_for_me"}
+            assert set(d) == {"id", "name", "price", "spice_level", "veg_type", "eta_minutes", "safe_for_me",
+                              "blocked_reasons"}
+            assert d["blocked_reasons"] == []
+        assert r["has_safe_match"] is True
 
 
 @pytest.mark.parametrize("profile", [
@@ -247,3 +250,112 @@ def test_normalize_diet():
     assert normalize_diet("VEG") == "veg"
     assert normalize_diet("jain ") == "jain"
     assert normalize_diet("vegan") == "vegan"  # unknown stays unknown; caller rejects it
+
+
+# ---------- max_total / qty (whole-order budget) ----------
+
+def _dish(dish_id):
+    return dishes_by_id()[dish_id]
+
+
+def _a_dish_priced(price, city="Bengaluru"):
+    """An open veg, allergen-free dish at exactly this price whose name is unique enough to query."""
+    with dbmod.SessionLocal() as s:
+        for d in s.scalars(select(Dish).join(Restaurant).where(
+                Dish.price == price, Dish.veg_type == "veg", Restaurant.city == city,
+                Restaurant.is_open.is_(True)).order_by(Dish.id)):
+            if not d.allergens:
+                return d.id, d.name
+    raise LookupError(price)
+
+
+def _ids(results):
+    return {d["id"] for d in all_dishes(results)}
+
+
+def test_max_total_includes_delivery_fee(seeded_client):
+    u = make_user(seeded_client, diet="veg", allergens=["peanuts"])
+    dish_id, name = _a_dish_priced(272)
+    # max_price is per dish: a ₹272 dish is "under 300"...
+    assert dish_id in _ids(search(seeded_client, u, q=name, max_price=300))
+    # ...but its order costs 272 + 30 = 302, so max_total=300 never returns it
+    assert dish_id not in _ids(search(seeded_client, u, q=name, max_total=300))
+    assert dish_id in _ids(search(seeded_client, u, q=name, max_total=302))   # inclusive
+    for d in all_dishes(search(seeded_client, u, max_total=300)):
+        assert d["price"] + 30 <= 300
+
+
+def test_qty_halves_the_room(seeded_client):
+    u = make_user(seeded_client, diet="veg", allergens=["peanuts"])
+    dish_id, name = _a_dish_priced(272)
+    assert dish_id in _ids(search(seeded_client, u, q=name, qty=2, max_total=574))      # 2*272 + 30
+    assert dish_id not in _ids(search(seeded_client, u, q=name, qty=2, max_total=573))
+    two = all_dishes(search(seeded_client, u, qty=2, max_total=500))
+    assert two and all(d["price"] * 2 + 30 <= 500 for d in two)
+    assert max(d["price"] for d in two) <= 235
+    # qty alone (no max_total) changes nothing
+    assert _ids(search(seeded_client, u, qty=5)) == _ids(search(seeded_client, u))
+
+
+@pytest.mark.parametrize("params", [{"qty": 0}, {"qty": 21}, {"max_total": -1}])
+def test_bad_budget_filters(seeded_client, params):
+    u = make_user(seeded_client)
+    r = seeded_client.get("/restaurants", headers=h(u), params=params)
+    assert r.status_code == 422 and code(r) == "INVALID_FILTER"
+
+
+# ---------- query matches dish names ----------
+
+def _restaurants_serving(city, needle):
+    with dbmod.SessionLocal() as s:
+        return {d.restaurant_id for d in s.scalars(select(Dish).join(Restaurant).where(
+            Restaurant.city == city, Restaurant.is_open.is_(True))) if needle in d.name.lower()}
+
+
+def test_query_matches_dish_names(seeded_client):
+    u = make_user(seeded_client, diet="veg", city="Hyderabad")
+    rs = search(seeded_client, u, q="Paneer BIRYANI")
+    assert rs and {r["id"] for r in rs} == _restaurants_serving("Hyderabad", "paneer biryani")
+    for r in rs:
+        assert r["matching_dishes"] and r["has_safe_match"]
+        assert all("paneer biryani" in d["name"].lower() and d["safe_for_me"] for d in r["matching_dishes"])
+        assert r["from_price"] == min(d["price"] for d in r["matching_dishes"]) or len(r["matching_dishes"]) == 5
+
+
+def test_dish_query_shows_unsafe_dishes_marked_unsafe(seeded_client):
+    u = make_user(seeded_client, diet="nonveg", allergens=["shellfish"], city="Chennai")
+    rs = search(seeded_client, u, q="prawn curry")
+    assert rs and {r["id"] for r in rs} == _restaurants_serving("Chennai", "prawn curry")
+    for r in rs:
+        assert r["has_safe_match"] is False
+        for d in r["matching_dishes"]:
+            assert "prawn curry" in d["name"].lower()
+            assert d["safe_for_me"] is False and any("shellfish" in b.lower() for b in d["blocked_reasons"])
+    # still refused when added
+    dish_id = rs[0]["matching_dishes"][0]["id"]
+    r = seeded_client.post("/cart/items", headers=h(u), json={"dish_id": dish_id, "qty": 1})
+    assert r.status_code == 422 and code(r) == "ALLERGEN"
+
+
+def test_dish_query_lists_safe_matches_first(seeded_client):
+    # "masala" matches crab masala (unsafe here) and other masala dishes
+    u = make_user(seeded_client, diet="nonveg", allergens=["shellfish"], city="Chennai")
+    rs = search(seeded_client, u, q="masala")
+    flags = [r["has_safe_match"] for r in rs]
+    assert True in flags and flags == sorted(flags, reverse=True)
+    for r in rs:
+        safe = [d["safe_for_me"] for d in r["matching_dishes"]]
+        assert safe == sorted(safe, reverse=True)
+
+
+def test_restaurant_name_match_still_hides_unsafe_dishes(seeded_client):
+    u = make_user(seeded_client, diet="veg", allergens=["peanuts"])
+    rs = search(seeded_client, u, q="chaat hub 1")
+    assert "R001" in [r["id"] for r in rs]
+    assert all(d["safe_for_me"] for d in all_dishes(rs))
+
+
+@pytest.mark.parametrize("q", ["%", "_", "100%", "\\"])
+def test_query_wildcards_are_literal(seeded_client, q):
+    u = make_user(seeded_client)
+    assert search(seeded_client, u, q=q) == []

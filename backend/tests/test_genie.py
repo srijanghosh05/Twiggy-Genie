@@ -459,3 +459,41 @@ def test_timeout_during_tools_keeps_history_valid(genie, monkeypatch):
     assert of(ev, "error") == []
     seen = responses(llm.requests[-1][0])
     assert [r["code"] for r in seen] == ["TIMEOUT", "TIMEOUT"]
+
+
+def test_model_unavailable_is_a_friendly_error(genie):
+    from app.llm.gemini import LLMUnavailable
+    client, _ = genie()
+    u = make_user(client)
+    cid = new_conv(client, u)
+
+    def busy(contents, tools=None, system=None):
+        async def gen():
+            raise LLMUnavailable("Model API unavailable (503 UNAVAILABLE)")
+            yield
+        return gen()
+    client.app.dependency_overrides[get_llm] = lambda: busy
+    ev = send(client, u, cid, "hello")
+    assert [e for e, _ in ev] == ["text_delta", "error", "done"]
+    assert ev[1][1]["code"] == "MODEL_UNAVAILABLE" and "busy" in ev[1][1]["message"]
+    assert "503" not in ev[1][1]["message"]
+    roles = [m["role"] for m in client.get(f"/api/genie/conversations/{cid}", headers=h(u)).json()["messages"]]
+    assert roles == ["user", "model"]
+
+
+def test_model_unavailable_mid_text_starts_on_a_new_line(genie):
+    from app.llm.gemini import LLMUnavailable
+    client, _ = genie()
+    u = make_user(client)
+    cid = new_conv(client, u)
+
+    def dies_mid_sentence(contents, tools=None, system=None):
+        async def gen():
+            yield "Your order is"
+            raise LLMUnavailable("Model API unavailable (503 UNAVAILABLE)")
+        return gen()
+    client.app.dependency_overrides[get_llm] = lambda: dies_mid_sentence
+    ev = send(client, u, cid, "hello")
+    deltas = [d["text"] for d in of(ev, "text_delta")]
+    assert deltas[0] == "Your order is" and deltas[1].startswith("\n\nThe AI model is busy")
+    assert of(ev, "error")[0]["code"] == "MODEL_UNAVAILABLE"

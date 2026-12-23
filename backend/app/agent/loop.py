@@ -23,7 +23,7 @@ from app.agent.mcp_link import ToolOutcome, open_mcp
 from app.agent.prompt import SYSTEM_PROMPT
 from app.config import get_settings
 from app.domain import conversations
-from app.llm.gemini import NOT_CONFIGURED, LLMNotConfigured, LLMReply
+from app.llm.gemini import NOT_CONFIGURED, LLMNotConfigured, LLMReply, LLMUnavailable
 from app.models import User
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,7 @@ Event = tuple[str, dict]
 LLMStream = Callable[..., AsyncIterator[str | LLMReply]]
 
 TIMEOUT_TEXT = "Sorry, that took too long and I had to stop. Please try again."
+BUSY_TEXT = "The AI model is busy right now. Please try again in a moment."
 LIMIT_TEXT = ("I stopped because I needed too many steps for one message. "
               "Could you tell me a bit more specifically what you'd like?")
 
@@ -152,6 +153,7 @@ async def run_turn(*, app, user_id: str, token: str, conversation_id: str, text:
         await _db(conversations.add_message, user_id, conversation_id, role, content)
 
     pending: list[Any] = []   # function calls of the last model message still awaiting results
+    mid_text = False          # the current model call has streamed text the user is reading
     results: list[dict] = []
 
     async def close_pending(code: str) -> None:
@@ -170,6 +172,7 @@ async def run_turn(*, app, user_id: str, token: str, conversation_id: str, text:
             declarations = await link.declarations()
             while True:
                 reply: LLMReply | None = None
+                mid_text = False
                 stream = llm(to_contents(history), tools=declarations, system=SYSTEM_PROMPT)
                 try:
                     while True:
@@ -178,11 +181,13 @@ async def run_turn(*, app, user_id: str, token: str, conversation_id: str, text:
                         except StopAsyncIteration:
                             break
                         if isinstance(ev, str):
+                            mid_text = True
                             yield "text_delta", {"text": ev}
                         else:
                             reply = ev
                 finally:
                     await stream.aclose()
+                mid_text = False
                 reply = reply or LLMReply()
                 input_tokens += reply.usage.input_tokens
                 output_tokens += reply.usage.output_tokens
@@ -248,6 +253,13 @@ async def run_turn(*, app, user_id: str, token: str, conversation_id: str, text:
             await save("model", {"role": "model", "parts": [{"text": TIMEOUT_TEXT}]})
             yield "text_delta", {"text": TIMEOUT_TEXT}
             yield "error", {"code": "TIMEOUT", "message": f"Turn exceeded {s.genie_turn_timeout_seconds}s"}
+        elif _caused_by(exc, LLMUnavailable):  # still failing after gemini.py's retries
+            logger.warning("Genie turn stopped: model API unavailable")
+            await close_pending("NOT_RUN")
+            await save("model", {"role": "model", "parts": [{"text": BUSY_TEXT}]})
+            # if the model died mid-sentence, don't glue the notice onto it
+            yield "text_delta", {"text": ("\n\n" if mid_text else "") + BUSY_TEXT}
+            yield "error", {"code": "MODEL_UNAVAILABLE", "message": BUSY_TEXT}
         elif _caused_by(exc, LLMNotConfigured):
             await close_pending("NOT_RUN")
             yield "error", {"code": "LLM_NOT_CONFIGURED", "message": NOT_CONFIGURED}

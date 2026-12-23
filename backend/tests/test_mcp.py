@@ -253,3 +253,18 @@ async def test_search_filters_over_mcp(app):
                     assert "peanut" not in d.allergens and m["eta_minutes"] <= 30
             r = await s.call_tool("search_restaurants", {"sort_by": "cheapest"})
             assert r.is_error  # rejected by the input schema
+
+
+async def test_search_budget_and_dish_query_over_mcp(app):
+    async with started(app) as h:
+        async with h.session(await h.token(diet="nonveg", allergens=["shellfish"], city="Chennai")) as s:
+            found = ok(await s.call_tool("search_restaurants", {"query": "prawn curry"}))
+            dishes = [d for r in found["restaurants"] for d in r["matching_dishes"]]
+            assert dishes and all(not d["safe_for_me"] and d["blocked_reasons"] for d in dishes)
+            assert all(r["has_safe_match"] is False for r in found["restaurants"])
+            cheap = ok(await s.call_tool("search_restaurants", {"max_total": 300, "qty": 2}))
+            assert all(d["price"] * 2 + 30 <= 300 for r in cheap["restaurants"] for d in r["matching_dishes"])
+            tools = {t.name: t for t in (await s.list_tools()).tools}
+            props = tools["search_restaurants"].input_schema["properties"]
+            assert {"max_total", "qty"} <= set(props)
+            assert "ONE dish" in props["max_price"]["description"]

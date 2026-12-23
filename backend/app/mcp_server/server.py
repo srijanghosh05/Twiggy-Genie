@@ -92,9 +92,14 @@ def build_mcp_server() -> MCPServer:
         ctx: Context,
         city: Annotated[str | None, Field(description="Defaults to the user's city")] = None,
         cuisine: Annotated[str | None, Field(description="e.g. 'South Indian', 'Chinese'")] = None,
-        query: Annotated[str | None, Field(description="Part of the restaurant name")] = None,
+        query: Annotated[str | None, Field(
+            description="Part of a restaurant name or a dish name, e.g. 'paneer biryani'")] = None,
         veg_only: Annotated[bool, Field(description="Only pure-veg dishes")] = False,
-        max_price: Annotated[int | None, Field(ge=0, description="Max dish price in ₹ (inclusive)")] = None,
+        max_price: Annotated[int | None, Field(
+            ge=0, description="Max price of ONE dish in ₹ (inclusive). Not the order total: use max_total")] = None,
+        max_total: Annotated[int | None, Field(
+            ge=0, description="Max order total in ₹ incl. delivery fee: price × qty + delivery fee ≤ max_total")] = None,
+        qty: Annotated[int, Field(ge=1, le=20, description="How many of the dish, used with max_total")] = 1,
         min_rating: Annotated[float | None, Field(ge=0, le=5, description="Min restaurant rating")] = None,
         max_eta_minutes: Annotated[int | None, Field(ge=0, description="Max delivery minutes (inclusive)")] = None,
         min_spice: Annotated[int | None, Field(ge=0, le=5, description="Min dish spice level, 0-5")] = None,
@@ -103,12 +108,15 @@ def build_mcp_server() -> MCPServer:
         limit: Annotated[int, Field(ge=1, le=100)] = 20,
     ) -> SearchResult:
         """Find restaurants with dishes that match the filters and are safe for this user's
-        diet and allergens. ETA = dish prep time + travel time to the user."""
+        diet and allergens. ETA = dish prep time + travel time to the user.
+        When query matches a dish name, matching_dishes lists those dishes, including ones
+        the user can't have (safe_for_me false, blocked_reasons): explain, don't add them."""
         with _session(ctx) as (db, user):
             found = catalog.search_restaurants(
                 db, user, city=city, cuisine=cuisine, q=query, open_only=open_only,
                 veg_only=veg_only, max_price=max_price, min_rating=min_rating,
-                max_eta_minutes=max_eta_minutes, min_spice=min_spice, sort_by=sort_by, limit=limit,
+                max_eta_minutes=max_eta_minutes, min_spice=min_spice, qty=qty, max_total=max_total,
+                sort_by=sort_by, limit=limit,
             )
             return SearchResult(restaurants=[_untrusted(r) for r in found])
 

@@ -19,6 +19,7 @@ class MatchingDish(BaseModel):
     veg_type: VegType
     eta_minutes: int
     safe_for_me: bool
+    blocked_reasons: list[str] = Field(default_factory=list, description="Why the user can't have it")
 
 
 class RestaurantSummary(BaseModel):
@@ -34,6 +35,7 @@ class RestaurantSummary(BaseModel):
     distance_km: float
     eta_minutes: int = Field(description="Fastest matching dish: prep time + travel to the user")
     from_price: int = Field(description="Cheapest matching dish, ₹")
+    has_safe_match: bool = Field(True, description="False: every matching dish is unsafe for this user")
     matching_dishes: list[MatchingDish]
 
 
