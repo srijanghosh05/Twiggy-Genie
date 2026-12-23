@@ -94,7 +94,7 @@ def test_search_defaults_to_user_city_and_open_only(seeded_client):
     u = make_user(seeded_client, city="Bengaluru")
     rs = seeded_client.get("/restaurants", headers=h(u)).json()
     assert rs and all(r["city"] == "Bengaluru" and r["is_open"] for r in rs)
-    assert [r["distance_km"] for r in rs] == sorted(r["distance_km"] for r in rs)
+    assert [r["eta_minutes"] for r in rs] == sorted(r["eta_minutes"] for r in rs)  # default sort_by=eta
     first = rs[0]
     for key in ("rating", "price_band", "is_open", "distance_km", "eta_minutes", "description"):
         assert key in first

@@ -3,9 +3,9 @@
 place_order runs every check before it claims the confirmation, so any refusal
 (including HIGH_VALUE_CONFIRMATION_REQUIRED) leaves the confirmation usable.
 
-Order status is computed, not stored: placed -> preparing -> out_for_delivery ->
-delivered, one stage per settings.sim_seconds_per_stage since placed_at.
-cancelled_at set means "cancelled". Functions that depend on the clock take an
+Order status is computed, not stored: PLACED -> ACCEPTED -> PREPARING ->
+OUT_FOR_DELIVERY -> DELIVERED, one stage per settings.sim_seconds_per_stage since
+placed_at. cancelled_at set means CANCELLED. Functions that depend on the clock take an
 optional `now` so tests can set the time instead of sleeping.
 """
 import hashlib
@@ -127,8 +127,9 @@ def place_order(db: Session, user: User, confirmation_id: str, *, confirm_high_v
     return order_out(order)
 
 
-STAGES = ("placed", "preparing", "out_for_delivery", "delivered")
-CANCELLABLE = ("placed", "preparing")
+STAGES = ("PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED")
+CANCELLED = "CANCELLED"
+CANCELLABLE = ("PLACED", "ACCEPTED", "PREPARING")
 
 
 def order_status(o: Order, now: datetime | None = None) -> tuple[str, list[dict]]:
@@ -141,8 +142,8 @@ def order_status(o: Order, now: datetime | None = None) -> tuple[str, list[dict]
     reached = min(max(0, int((until - placed) / step)), len(STAGES) - 1)
     timeline = [{"stage": STAGES[i], "at": (placed + i * step).isoformat()} for i in range(reached + 1)]
     if cancelled:
-        timeline.append({"stage": "cancelled", "at": cancelled.isoformat()})
-        return "cancelled", timeline
+        timeline.append({"stage": CANCELLED, "at": cancelled.isoformat()})
+        return CANCELLED, timeline
     return STAGES[reached], timeline
 
 
@@ -176,14 +177,14 @@ def get_order(db: Session, user: User, order_id: str, *, now: datetime | None = 
 
 
 def cancel_order(db: Session, user: User, order_id: str, *, now: datetime | None = None) -> dict:
-    """Cancel while the order is placed or preparing; CANNOT_CANCEL otherwise."""
+    """Cancel while PLACED, ACCEPTED or PREPARING; CANNOT_CANCEL otherwise."""
     now = as_utc(now or utcnow())
     o = _own_order(db, user, order_id)  # another user's order -> NOT_FOUND
     status, _ = order_status(o, now)
-    if status == "cancelled":
+    if status == CANCELLED:
         raise DomainError("CANNOT_CANCEL", "This order is already cancelled")
     if status not in CANCELLABLE:
-        raise DomainError("CANNOT_CANCEL", f"The order is {status.replace('_', ' ')} and can't be cancelled")
+        raise DomainError("CANNOT_CANCEL", f"The order is {status.replace('_', ' ').lower()} and can't be cancelled")
 
     # Conditional write, so two concurrent cancels can't both succeed.
     done = db.execute(

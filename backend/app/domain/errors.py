@@ -11,6 +11,7 @@ STATUS = {
     "DIET": 422,
     "ALLERGEN": 422,
     "INVALID_QTY": 422,
+    "INVALID_FILTER": 422,
     "CLOSED": 409,
     "CART_CONFLICT": 409,
     "CART_EMPTY": 409,

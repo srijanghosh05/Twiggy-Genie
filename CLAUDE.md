@@ -29,18 +29,18 @@ backend/
     deps.py          # get_current_user (Bearer JWT -> User)
     routers/         # thin: parse request, call one domain function, return its result
       auth.py        # POST /auth/signup, POST /auth/login (both return a JWT), GET /auth/me
-      restaurants.py # GET /restaurants, GET /restaurants/{id}/menu
+      restaurants.py # GET /restaurants (filters below), GET /restaurants/{id}/menu
       cart.py        # GET/DELETE /cart, POST /cart/items, PATCH/DELETE /cart/items/{dish_id}
       orders.py      # POST /orders/preview, POST /orders, GET /orders, GET /orders/{id}, POST /orders/{id}/cancel
     domain/          # business logic as plain functions f(db, user, ...): REST now, MCP tools next
       auth.py        # bcrypt hashing, JWT (HS256), signup / authenticate / issue_token
       errors.py      # DomainError(code, message, http_status) -> {"error": {"code", "message"}} via main.py
       guards.py      # enforce_dish_rules (DIET/ALLERGEN, every reason), ensure_open (CLOSED)
-      catalog.py     # search_restaurants, get_menu (safe_for_me + blocked_reasons per dish)
+      catalog.py     # search_restaurants (dish-aware filters, matching_dishes), get_menu (safe_for_me + blocked_reasons)
       cart.py        # get_cart, add_item (retries once on a cart-creation race), set_qty, remove_item, clear_cart, price_cart
       orders.py      # preview_order, place_order (atomic confirmation claim), list_orders, get_order,
                      # order_status (computed), cancel_order
-      rules.py       # HARD guardrails: diet + allergen checks (fail closed)
+      rules.py       # HARD guardrails: diet + allergen checks (fail closed); normalize_diet / normalize_allergen
       eta.py         # ETA = prep_minutes + travel time (haversine * 1.3 road factor, 20 km/h, +5 min pickup)
   data/              # restaurants.json (120), dishes.json (3000), intents.json (40). Identical to ../dataset/twiggy_genie_v1/
   tests/
@@ -89,18 +89,27 @@ Domain functions raise `DomainError`; REST returns `{"error": {"code", "message"
 | `CONFIRMATION_INVALID` | 404 | Confirmation id is made up or belongs to another user (same response for both) |
 | `DIET` / `ALLERGEN` | 422 | Dish fails `check_dish_for_user`; the message lists every reason |
 | `INVALID_QTY` | 422 | qty outside 1–`max_item_qty` (0 allowed on PATCH, meaning remove) |
+| `INVALID_FILTER` | 422 | Unknown `sort_by`, or a negative / out-of-range search filter |
 | `CLOSED` | 409 | Restaurant has `is_open: false` |
 | `CART_CONFLICT` | 409 | Dish from another restaurant without `replace_cart=true` |
 | `CART_EMPTY` | 409 | Preview with an empty cart |
 | `CONFIRMATION_USED` | 409 | Confirmation already redeemed |
 | `CART_CHANGED` | 409 | Cart (items, qty or prices) differs from the preview |
 | `HIGH_VALUE_CONFIRMATION_REQUIRED` | 409 | Total over `high_value_threshold` without `confirm_high_value=true`; the confirmation stays usable |
-| `CANNOT_CANCEL` | 409 | Order is out_for_delivery, delivered or already cancelled |
+| `CANNOT_CANCEL` | 409 | Order is OUT_FOR_DELIVERY, DELIVERED or already CANCELLED |
 | `CONFIRMATION_EXPIRED` | 410 | Confirmation older than `confirmation_ttl_seconds` |
 
-## Order status
+## Order lifecycle (organiser's contract)
 
-Computed, not stored (no schema change): `placed` → `preparing` → `out_for_delivery` → `delivered`, one stage per `sim_seconds_per_stage` since `placed_at`. `cancelled_at` set means `cancelled`, and the timeline stops there. Orders can be cancelled only while `placed` or `preparing`. Clock-dependent domain functions take an optional `now` so tests never sleep.
+`PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`, computed, not stored (no schema change): one stage per `sim_seconds_per_stage` since `placed_at`, so DELIVERED after 4 stages. `cancelled_at` set means `CANCELLED`, and the timeline stops there. `order_out` returns `status` and `timeline` (each stage reached, with its time). Cancel only while `PLACED`, `ACCEPTED` or `PREPARING`. Clock-dependent domain functions take an optional `now` so tests never sleep.
+
+## Search filters
+
+`GET /restaurants` / `search_restaurants`: `city` (default: the user's), `cuisine`, `q` (name), `open_only` (default true), `veg_only`, `max_price` (dish ₹), `min_rating` (restaurant), `max_eta_minutes`, `min_spice` (dish, 0–5), `sort_by` = `eta` (default) | `rating` | `price` | `distance`, `limit` (max 100). Limits are inclusive.
+
+Dish-aware: a restaurant is listed only if at least one dish passes the dish filters **and** `check_dish_for_user` for the caller, even with no filters given. Each result has up to 5 `matching_dishes` (fastest first), `eta_minutes` (its fastest matching dish), `from_price` (cheapest matching dish) and `distance_km`. Dish ETA = `prep_minutes` + `travel_minutes(restaurant → user)`.
+
+Diet input accepts `non-veg` / `non veg` (any case) as `nonveg` via `normalize_diet`; any other unknown diet is refused.
 
 ## Eval (module M6)
 
@@ -124,5 +133,5 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Status (2026-12-23)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, computed order status and cancellation, cart-creation race fix, 87 passing tests.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, 117 passing tests.
 Not started: MCP server at `/mcp`, Genie agent, frontend, eval script, deployment.

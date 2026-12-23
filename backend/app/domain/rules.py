@@ -18,6 +18,16 @@ ALLERGEN_ALIASES = {
 }
 
 
+# Common ways users write a diet -> canonical key. Anything else stays as typed
+# and is rejected (or fails closed in diet_allows).
+DIET_ALIASES = {"non-veg": "nonveg", "non veg": "nonveg"}
+
+
+def normalize_diet(name: str) -> str:
+    key = " ".join(name.strip().lower().split())
+    return DIET_ALIASES.get(key, key)
+
+
 def normalize_allergen(name: str) -> str:
     key = name.strip().lower().replace("-", " ")
     key = ALLERGEN_ALIASES.get(key, key)

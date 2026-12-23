@@ -12,7 +12,7 @@ from app.deps import get_current_user
 from app.domain import auth
 from app.domain.auth import BCRYPT_MAX_BYTES
 from app.domain.eta import canonical_city
-from app.domain.rules import ALLERGENS, DIETS, normalize_allergen
+from app.domain.rules import ALLERGENS, DIETS, normalize_allergen, normalize_diet
 from app.models import User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -56,7 +56,7 @@ class SignupIn(BaseModel):
     @field_validator("diet")
     @classmethod
     def _diet(cls, v: str) -> str:
-        v = v.strip().lower()
+        v = normalize_diet(v)  # "non-veg" / "Non Veg" -> "nonveg"
         if v not in DIETS:
             raise ValueError(f"diet must be one of {', '.join(DIETS)}")
         return v

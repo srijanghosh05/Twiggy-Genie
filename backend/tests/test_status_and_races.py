@@ -107,13 +107,14 @@ def test_status_moves_with_time(seeded_client):
     order_id, placed = place_order_for(seeded_client, u)
     one = step()
     cases = [
-        (timedelta(0), "placed", 1),
-        (one - timedelta(seconds=1), "placed", 1),
-        (one, "preparing", 2),
-        (2 * one, "out_for_delivery", 3),
-        (3 * one, "delivered", 4),
-        (100 * one, "delivered", 4),           # stays delivered
-        (-timedelta(minutes=5), "placed", 1),  # clock skew: never before placed
+        (timedelta(0), "PLACED", 1),
+        (one - timedelta(seconds=1), "PLACED", 1),
+        (one, "ACCEPTED", 2),
+        (2 * one, "PREPARING", 3),
+        (3 * one, "OUT_FOR_DELIVERY", 4),
+        (4 * one, "DELIVERED", 5),
+        (100 * one, "DELIVERED", 5),           # stays delivered
+        (-timedelta(minutes=5), "PLACED", 1),  # clock skew: never before placed
     ]
     with dbmod.SessionLocal() as s:
         user = s.get(User, u["uid"])
@@ -128,34 +129,34 @@ def test_new_order_response_includes_status(seeded_client):
     u = make_user(seeded_client)
     add(seeded_client, u, "D0001")
     o = place(seeded_client, u, preview(seeded_client, u)["confirmation_id"]).json()
-    assert o["status"] == "placed"
-    assert o["timeline"] == [{"stage": "placed", "at": o["placed_at"]}]
+    assert o["status"] == "PLACED"
+    assert o["timeline"] == [{"stage": "PLACED", "at": o["placed_at"]}]
 
 
 def test_status_over_rest_follows_placed_at(seeded_client):
     u = make_user(seeded_client)
     order_id, placed = place_order_for(seeded_client, u)
-    update_row(Order, order_id, placed_at=utcnow() - 2 * step() - timedelta(seconds=1))
-    assert seeded_client.get(f"/orders/{order_id}", headers=h(u)).json()["status"] == "out_for_delivery"
-    assert seeded_client.get("/orders", headers=h(u)).json()[0]["status"] == "out_for_delivery"
+    update_row(Order, order_id, placed_at=utcnow() - 3 * step() - timedelta(seconds=1))
+    assert seeded_client.get(f"/orders/{order_id}", headers=h(u)).json()["status"] == "OUT_FOR_DELIVERY"
+    assert seeded_client.get("/orders", headers=h(u)).json()[0]["status"] == "OUT_FOR_DELIVERY"
 
 
 # ---------- 3. cancellation ----------
 
-@pytest.mark.parametrize("offset_stages", [0, 1.5])  # placed, preparing
+@pytest.mark.parametrize("offset_stages", [0, 1.5, 2.5])  # PLACED, ACCEPTED, PREPARING
 def test_cancel_allowed_early(seeded_client, offset_stages):
     u = make_user(seeded_client)
     order_id, placed = place_order_for(seeded_client, u)
     at = placed + offset_stages * step()
     with dbmod.SessionLocal() as s:
         o = orders.cancel_order(s, s.get(User, u["uid"]), order_id, now=at)
-    assert o["status"] == "cancelled"
-    assert o["timeline"][-1] == {"stage": "cancelled", "at": at.isoformat()}
+    assert o["status"] == "CANCELLED"
+    assert o["timeline"][-1] == {"stage": "CANCELLED", "at": at.isoformat()}
     with dbmod.SessionLocal() as s:
         assert orders.as_utc(s.get(Order, order_id).cancelled_at) == at
 
 
-@pytest.mark.parametrize("offset_stages,status", [(2, "out_for_delivery"), (3, "delivered")])
+@pytest.mark.parametrize("offset_stages,status", [(3, "OUT_FOR_DELIVERY"), (4, "DELIVERED")])
 def test_cancel_refused_once_out_for_delivery(seeded_client, offset_stages, status):
     u = make_user(seeded_client)
     order_id, placed = place_order_for(seeded_client, u)
@@ -163,7 +164,7 @@ def test_cancel_refused_once_out_for_delivery(seeded_client, offset_stages, stat
         with pytest.raises(DomainError) as e:
             orders.cancel_order(s, s.get(User, u["uid"]), order_id, now=placed + offset_stages * step())
     assert e.value.code == "CANNOT_CANCEL" and e.value.http_status == 409
-    assert status.replace("_", " ") in e.value.message
+    assert status.replace("_", " ").lower() in e.value.message
     with dbmod.SessionLocal() as s:
         assert s.get(Order, order_id).cancelled_at is None
 
@@ -172,11 +173,11 @@ def test_cancel_over_rest(seeded_client):
     u = make_user(seeded_client)
     order_id, _ = place_order_for(seeded_client, u)
     r = seeded_client.post(f"/orders/{order_id}/cancel", headers=h(u))
-    assert r.status_code == 200 and r.json()["status"] == "cancelled"
-    assert seeded_client.get(f"/orders/{order_id}", headers=h(u)).json()["status"] == "cancelled"
+    assert r.status_code == 200 and r.json()["status"] == "CANCELLED"
+    assert seeded_client.get(f"/orders/{order_id}", headers=h(u)).json()["status"] == "CANCELLED"
 
     late_id, _ = place_order_for(seeded_client, u)
-    update_row(Order, late_id, placed_at=utcnow() - 2 * step())
+    update_row(Order, late_id, placed_at=utcnow() - 3 * step())
     r = seeded_client.post(f"/orders/{late_id}/cancel", headers=h(u))
     assert r.status_code == 409 and code(r) == "CANNOT_CANCEL"
 
@@ -188,21 +189,21 @@ def test_cancel_refused_for_another_users_order(seeded_client):
     assert r.status_code == 404 and code(r) == "NOT_FOUND"
     fake = seeded_client.post("/orders/no-such-order/cancel", headers=h(b))
     assert fake.status_code == 404 and code(fake) == "NOT_FOUND"
-    assert seeded_client.get(f"/orders/{order_id}", headers=h(a)).json()["status"] == "placed"
+    assert seeded_client.get(f"/orders/{order_id}", headers=h(a)).json()["status"] == "PLACED"
 
 
 def test_cancelled_order_stays_cancelled(seeded_client):
     u = make_user(seeded_client)
     order_id, placed = place_order_for(seeded_client, u)
-    cancel_at = placed + 1.5 * step()  # during preparing
+    cancel_at = placed + 2.5 * step()  # during PREPARING
     with dbmod.SessionLocal() as s:
         user = s.get(User, u["uid"])
         orders.cancel_order(s, user, order_id, now=cancel_at)
 
         later = orders.get_order(s, user, order_id, now=placed + 100 * step())
-        assert later["status"] == "cancelled"
-        # timeline frozen at cancellation: never reaches out_for_delivery
-        assert [t["stage"] for t in later["timeline"]] == ["placed", "preparing", "cancelled"]
+        assert later["status"] == "CANCELLED"
+        # timeline frozen at cancellation: never reaches OUT_FOR_DELIVERY
+        assert [t["stage"] for t in later["timeline"]] == ["PLACED", "ACCEPTED", "PREPARING", "CANCELLED"]
 
         with pytest.raises(DomainError) as e:
             orders.cancel_order(s, user, order_id, now=cancel_at + timedelta(seconds=1))

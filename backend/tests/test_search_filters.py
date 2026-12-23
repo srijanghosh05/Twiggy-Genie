@@ -1,0 +1,196 @@
+"""Dish-aware restaurant search filters, and diet input aliases."""
+import pytest
+from sqlalchemy import select
+
+from app import db as dbmod
+from app.domain.eta import city_centre, haversine_km, travel_minutes
+from app.domain.rules import normalize_diet
+from app.models import Dish, Restaurant
+from tests.test_catalog_cart_orders import code, h, make_user
+
+
+def search(client, user, **params):
+    r = client.get("/restaurants", headers=h(user), params={"limit": 100, **params})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def dishes_by_id() -> dict[str, Dish]:
+    with dbmod.SessionLocal() as s:
+        return {d.id: d for d in s.scalars(select(Dish))}
+
+
+def all_dishes(results):
+    return [d for r in results for d in r["matching_dishes"]]
+
+
+# ---------- result shape and ETA ----------
+
+def test_result_shape_and_eta_per_dish(seeded_client):
+    u = make_user(seeded_client)  # Bengaluru, city-centre coordinates
+    rs = search(seeded_client, u)
+    assert rs
+    lat, lng = city_centre("Bengaluru")
+    dishes = dishes_by_id()
+    with dbmod.SessionLocal() as s:
+        rest = {r.id: r for r in s.scalars(select(Restaurant))}
+    for r in rs:
+        md = r["matching_dishes"]
+        assert 1 <= len(md) <= 5
+        assert r["eta_minutes"] == md[0]["eta_minutes"] == min(d["eta_minutes"] for d in md)
+        assert [d["eta_minutes"] for d in md] == sorted(d["eta_minutes"] for d in md)
+        travel = travel_minutes(haversine_km(rest[r["id"]].lat, rest[r["id"]].lng, lat, lng))
+        for d in md:
+            assert d["eta_minutes"] == dishes[d["id"]].prep_minutes + travel
+            assert d["safe_for_me"] is True
+            assert set(d) == {"id", "name", "price", "spice_level", "veg_type", "eta_minutes", "safe_for_me"}
+
+
+# ---------- each filter alone ----------
+
+def test_veg_only(seeded_client):
+    u = make_user(seeded_client)  # nonveg user, so unfiltered results include nonveg dishes
+    assert any(d["veg_type"] != "veg" for d in all_dishes(search(seeded_client, u)))
+    rs = search(seeded_client, u, veg_only="true")
+    assert rs and all(d["veg_type"] == "veg" for d in all_dishes(rs))
+
+
+def test_max_price_inclusive(seeded_client):
+    u = make_user(seeded_client)
+    rs = search(seeded_client, u, max_price=150)
+    assert rs and all(d["price"] <= 150 for d in all_dishes(rs))
+    assert all(r["from_price"] <= 150 for r in rs)
+    exact = min(d["price"] for d in all_dishes(rs))
+    assert search(seeded_client, u, max_price=exact)  # a dish priced exactly at the limit counts
+
+
+def test_min_rating(seeded_client):
+    u = make_user(seeded_client)
+    rs = search(seeded_client, u, min_rating=4.5)
+    assert rs and all(r["rating"] >= 4.5 for r in rs)
+    assert len(rs) < len(search(seeded_client, u))
+
+
+def test_max_eta_minutes(seeded_client):
+    u = make_user(seeded_client)
+    rs = search(seeded_client, u, max_eta_minutes=30)
+    assert rs and all(r["eta_minutes"] <= 30 for r in rs)
+    assert all(d["eta_minutes"] <= 30 for d in all_dishes(rs))
+
+
+def test_min_spice(seeded_client):
+    u = make_user(seeded_client)
+    rs = search(seeded_client, u, min_spice=4)
+    assert rs and all(d["spice_level"] >= 4 for d in all_dishes(rs))
+
+
+@pytest.mark.parametrize("sort_by,key,reverse", [
+    ("eta", "eta_minutes", False), ("rating", "rating", True),
+    ("price", "from_price", False), ("distance", "distance_km", False),
+])
+def test_sort_by(seeded_client, sort_by, key, reverse):
+    u = make_user(seeded_client)
+    rs = search(seeded_client, u, sort_by=sort_by)
+    values = [r[key] for r in rs]
+    assert values == sorted(values, reverse=reverse)
+
+
+def test_existing_filters_still_work(seeded_client):
+    u = make_user(seeded_client)
+    assert "R001" in [r["id"] for r in search(seeded_client, u, q="chaat hub 1")]
+    by_cuisine = search(seeded_client, u, cuisine="SOUTH INDIAN")
+    assert by_cuisine and all(r["cuisine"].lower() == "south indian" for r in by_cuisine)
+
+
+# ---------- safety is always applied ----------
+
+def test_never_lists_a_dish_with_the_users_allergen(seeded_client):
+    u = make_user(seeded_client, allergens=["peanuts"])
+    dishes = dishes_by_id()
+    listed = all_dishes(search(seeded_client, u))
+    assert listed and all("peanut" not in dishes[d["id"]].allergens for d in listed)
+
+
+def test_jain_user_only_sees_jain_friendly_veg(seeded_client):
+    u = make_user(seeded_client, diet="jain")
+    dishes = dishes_by_id()
+    listed = all_dishes(search(seeded_client, u))
+    assert listed
+    assert all(dishes[d["id"]].veg_type == "veg" and dishes[d["id"]].jain_friendly for d in listed)
+
+
+# ---------- combined ----------
+
+def test_spicy_veg_under_300_within_30_min_no_peanuts(seeded_client):
+    """The brief's example: 'spicy under ₹300, arrives in 30 minutes, no peanuts, I'm vegetarian'."""
+    u = make_user(seeded_client, diet="veg", allergens=["peanuts"], city="Bengaluru")
+    rs = search(seeded_client, u, veg_only="true", min_spice=3, max_price=300, max_eta_minutes=30)
+
+    dishes = dishes_by_id()
+    for d in all_dishes(rs):
+        full = dishes[d["id"]]
+        assert full.veg_type == "veg" and full.spice_level >= 3 and full.price <= 300
+        assert "peanut" not in full.allergens and d["eta_minutes"] <= 30
+    assert all(r["is_open"] and r["city"] == "Bengaluru" for r in rs)
+
+    # Brute force over the whole dataset, written independently of the search code
+    lat, lng = city_centre("Bengaluru")
+    expected = set()
+    with dbmod.SessionLocal() as s:
+        for d in s.scalars(select(Dish).join(Restaurant)):
+            r = d.restaurant
+            eta = d.prep_minutes + travel_minutes(haversine_km(r.lat, r.lng, lat, lng))
+            if (r.city == "Bengaluru" and r.is_open and d.veg_type == "veg" and d.spice_level >= 3
+                    and d.price <= 300 and "peanut" not in d.allergens and eta <= 30):
+                expected.add((r.id, d.id))
+    assert expected, "dataset should have at least one match"
+    assert {(r["id"], d["id"]) for r in rs for d in r["matching_dishes"]} == expected
+
+
+def test_closed_restaurants_excluded_by_default(seeded_client):
+    u = make_user(seeded_client)
+    with dbmod.SessionLocal() as s:
+        closed = set(s.scalars(select(Restaurant.id).where(
+            Restaurant.city == "Bengaluru", Restaurant.is_open.is_(False))))
+    assert closed
+    default_ids = {r["id"] for r in search(seeded_client, u)}
+    assert not closed & default_ids
+    assert closed <= {r["id"] for r in search(seeded_client, u, open_only="false")}
+
+
+# ---------- bad filter values ----------
+
+@pytest.mark.parametrize("params", [
+    {"sort_by": "cheapest"}, {"max_price": -1}, {"min_rating": 6},
+    {"max_eta_minutes": -5}, {"min_spice": 9},
+])
+def test_invalid_filter(seeded_client, params):
+    u = make_user(seeded_client)
+    r = seeded_client.get("/restaurants", headers=h(u), params=params)
+    assert r.status_code == 422 and code(r) == "INVALID_FILTER"
+
+
+# ---------- diet aliases ----------
+
+@pytest.mark.parametrize("raw", ["non-veg", "Non Veg", "NONVEG", "  non   veg ", "nonveg"])
+def test_nonveg_aliases_accepted(client, raw):
+    r = client.post("/auth/signup", json={
+        "email": "alias@example.com", "password": "password-123", "city": "Pune", "diet": raw,
+    })
+    assert r.status_code == 201, r.text
+    assert r.json()["user"]["diet"] == "nonveg"
+
+
+@pytest.mark.parametrize("raw", ["non-vegan", "non_veg_please", "meat"])
+def test_unknown_diets_still_refused(client, raw):
+    r = client.post("/auth/signup", json={
+        "email": "alias@example.com", "password": "password-123", "city": "Pune", "diet": raw,
+    })
+    assert r.status_code == 422
+
+
+def test_normalize_diet():
+    assert normalize_diet("Non-Veg") == "nonveg"
+    assert normalize_diet("VEG") == "veg"
+    assert normalize_diet("jain ") == "jain"
+    assert normalize_diet("vegan") == "vegan"  # unknown stays unknown; caller rejects it
