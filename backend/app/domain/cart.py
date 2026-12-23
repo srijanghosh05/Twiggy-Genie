@@ -1,5 +1,6 @@
 """One cart per user, dishes from one restaurant. Every query filters on user.id."""
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import get_settings
@@ -62,6 +63,17 @@ def get_cart(db: Session, user: User) -> dict:
 
 
 def add_item(db: Session, user: User, dish_id: str, qty: int, *, replace_cart: bool = False) -> dict:
+    try:
+        return _add_item_once(db, user, dish_id, qty, replace_cart=replace_cart)
+    except IntegrityError:
+        # A concurrent first-time add created this user's cart (unique Cart.user_id), or
+        # added the same dish (unique cart_id+dish_id), between our read and commit.
+        # Roll back and retry once: the retry reloads that cart and re-runs every check.
+        db.rollback()
+        return _add_item_once(db, user, dish_id, qty, replace_cart=replace_cart)
+
+
+def _add_item_once(db: Session, user: User, dish_id: str, qty: int, *, replace_cart: bool) -> dict:
     _check_qty(qty)
     dish = db.get(Dish, dish_id)
     if dish is None:

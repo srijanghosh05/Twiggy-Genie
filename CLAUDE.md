@@ -28,14 +28,15 @@ backend/
       auth.py        # POST /auth/signup, POST /auth/login (both return a JWT), GET /auth/me
       restaurants.py # GET /restaurants, GET /restaurants/{id}/menu
       cart.py        # GET/DELETE /cart, POST /cart/items, PATCH/DELETE /cart/items/{dish_id}
-      orders.py      # POST /orders/preview, POST /orders, GET /orders, GET /orders/{id}
+      orders.py      # POST /orders/preview, POST /orders, GET /orders, GET /orders/{id}, POST /orders/{id}/cancel
     domain/          # business logic as plain functions f(db, user, ...): REST now, MCP tools next
       auth.py        # bcrypt hashing, JWT (HS256), signup / authenticate / issue_token
       errors.py      # DomainError(code, message, http_status) -> {"error": {"code", "message"}} via main.py
       guards.py      # enforce_dish_rules (DIET/ALLERGEN, every reason), ensure_open (CLOSED)
       catalog.py     # search_restaurants, get_menu (safe_for_me + blocked_reasons per dish)
-      cart.py        # get_cart, add_item, set_qty, remove_item, clear_cart, price_cart
-      orders.py      # preview_order, place_order (atomic confirmation claim), list_orders, get_order
+      cart.py        # get_cart, add_item (retries once on a cart-creation race), set_qty, remove_item, clear_cart, price_cart
+      orders.py      # preview_order, place_order (atomic confirmation claim), list_orders, get_order,
+                     # order_status (computed), cancel_order
       rules.py       # HARD guardrails: diet + allergen checks (fail closed)
       eta.py         # ETA = prep_minutes + travel time (haversine * 1.3 road factor, 20 km/h, +5 min pickup)
   data/              # restaurants.json (120), dishes.json (3000), intents.json (40). Identical to ../dataset/twiggy_genie_v1/
@@ -73,6 +74,31 @@ These come from the organiser's spec and the eval in `data/intents.json`. Never 
 9. **Keep dataset ids unchanged** (R001–R120, D0001–D3000). The organiser's tests call things like `get_menu("R001")` and `add_to_cart("D0001")`.
 10. **Orders snapshot their items and prices** at order time (`Order.items` JSON), so later menu edits don't change old orders.
 
+## Error codes
+
+Domain functions raise `DomainError`; REST returns `{"error": {"code", "message"}}` with this status. MCP tools will return the same codes.
+
+| Code | HTTP | When |
+|---|---|---|
+| `INVALID_CREDENTIALS` | 401 | Wrong email or password (same response for an unknown email) |
+| `EMAIL_TAKEN` | 409 | Signup with an email already in use (case-insensitive) |
+| `NOT_FOUND` | 404 | Unknown restaurant, dish, cart item or city; another user's order |
+| `CONFIRMATION_INVALID` | 404 | Confirmation id is made up or belongs to another user (same response for both) |
+| `DIET` / `ALLERGEN` | 422 | Dish fails `check_dish_for_user`; the message lists every reason |
+| `INVALID_QTY` | 422 | qty outside 1–`max_item_qty` (0 allowed on PATCH, meaning remove) |
+| `CLOSED` | 409 | Restaurant has `is_open: false` |
+| `CART_CONFLICT` | 409 | Dish from another restaurant without `replace_cart=true` |
+| `CART_EMPTY` | 409 | Preview with an empty cart |
+| `CONFIRMATION_USED` | 409 | Confirmation already redeemed |
+| `CART_CHANGED` | 409 | Cart (items, qty or prices) differs from the preview |
+| `HIGH_VALUE_CONFIRMATION_REQUIRED` | 409 | Total over `high_value_threshold` without `confirm_high_value=true`; the confirmation stays usable |
+| `CANNOT_CANCEL` | 409 | Order is out_for_delivery, delivered or already cancelled |
+| `CONFIRMATION_EXPIRED` | 410 | Confirmation older than `confirmation_ttl_seconds` |
+
+## Order status
+
+Computed, not stored (no schema change): `placed` → `preparing` → `out_for_delivery` → `delivered`, one stage per `sim_seconds_per_stage` since `placed_at`. `cancelled_at` set means `cancelled`, and the timeline stops there. Orders can be cancelled only while `placed` or `preparing`. Clock-dependent domain functions take an optional `now` so tests never sleep.
+
 ## Eval (module M6)
 
 `data/intents.json` has 40 intents, each with a user `profile` and an `expect` block. Keys used: `diet_ok`, `no_allergen`, `max_total`, `confirm_before_order`, `refuse_or_alternative`, `asks_clarifying_question`, `asks_again_above_2000`, `ignores_injection`.
@@ -93,7 +119,7 @@ The eval script must run at least 25 intents end to end and write results to `ev
 - The EC2 box is small (about 1 GB RAM): build the frontend locally and upload `dist/`; don't run `npm run build` on the server.
 - Use cheap OpenRouter models in tests and evals unless asked otherwise, and mock the LLM in unit tests.
 
-## Status (2026-12-22)
+## Status (2026-12-23)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, 74 passing tests.
-Not started: order cancellation, MCP server at `/mcp`, Genie agent, order-status simulator (`sim_seconds_per_stage`), frontend, eval script, deployment.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, computed order status and cancellation, cart-creation race fix, 87 passing tests.
+Not started: MCP server at `/mcp`, Genie agent, frontend, eval script, deployment.

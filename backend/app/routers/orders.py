@@ -37,3 +37,9 @@ def list_orders(user: User = Depends(get_current_user), db: Session = Depends(ge
 def get_order(order_id: str, user: User = Depends(get_current_user),
               db: Session = Depends(get_db)) -> dict:
     return orders.get_order(db, user, order_id)
+
+
+@router.post("/{order_id}/cancel")
+def cancel_order(order_id: str, user: User = Depends(get_current_user),
+                 db: Session = Depends(get_db)) -> dict:
+    return orders.cancel_order(db, user, order_id)
