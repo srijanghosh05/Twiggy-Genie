@@ -26,6 +26,7 @@ In `backend/.env`:
 
 - `JWT_SECRET`: at least 32 random characters. The server refuses to start without one (`python -c "import secrets; print(secrets.token_urlsafe(48))"`).
 - `GEMINI_API`: your Google Gemini API key, and `GEMINI_MODEL`: the Gemini model ID to use. Both are needed only by the Genie agent; the REST API and MCP server run without them.
+- `GEMINI_INPUT_PRICE_PER_MTOK` and `GEMINI_OUTPUT_PRICE_PER_MTOK`: the model's paid-tier prices in US dollars per 1M tokens (0.30 and 2.50 for `gemini-3.5-flash-lite`). Used only to report cost in the evals; leave them at 0 and the cost column shows $0.
 
 ## Connect over MCP
 
@@ -60,3 +61,11 @@ In the Inspector, choose transport **Streamable HTTP**, URL `http://localhost:80
 Refused calls come back as tool errors with a code, for example `ALLERGEN: ...`, `DIET: ...`, `CLOSED: ...` or `UNAUTHORIZED: ...`.
 
 **Deploying:** add your public host to `MCP_ALLOWED_HOSTS` in `backend/.env` (for example `twiggy.example.com`), or requests to `/mcp` are rejected with 421.
+
+## Evals
+
+Results from running the eval script on the sample intents in `backend/data/intents.json`.
+
+<!-- results table goes here -->
+
+**Cost:** every run used Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`) on the Gemini API free tier, so the actual spend was $0. The cost column shows what the same run would cost on the paid tier, at $0.30 per 1M input tokens and $2.50 per 1M output tokens (thinking tokens included), using the token counts the API reported.

@@ -1,12 +1,36 @@
+import os
 import shutil
+import tempfile
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import db as dbmod
-from app.config import get_settings
-
 TEST_SECRET = "test-secret-" + "x" * 40
+
+# ---------- isolation from the developer's environment ----------
+# Runs at import, before anything imports app.db (which builds its engine from Settings).
+# Tests never read backend/.env and ignore any Settings variables exported in the shell,
+# so a bad value there can't break pytest, and tests can never pick up a real database
+# URL, API key or allowed-hosts list. The few values tests need are set explicitly here.
+from app import config  # noqa: E402
+
+config.Settings.model_config["env_file"] = None
+for _name in list(os.environ):
+    if _name.lower() in config.Settings.model_fields:
+        del os.environ[_name]
+_SCRATCH = Path(tempfile.mkdtemp(prefix="twiggy-tests-"))
+TEST_ENV = {
+    "DATABASE_URL": f"sqlite:///{(_SCRATCH / 'unused.db').as_posix()}",  # fixtures swap in their own DB
+    "JWT_SECRET": TEST_SECRET,
+    "GEMINI_API": "",
+    "GEMINI_MODEL": "",
+}
+os.environ.update(TEST_ENV)
+config.get_settings.cache_clear()
+
+from app import db as dbmod  # noqa: E402
+from app.config import get_settings  # noqa: E402
 
 
 def _use_engine(mp, path):

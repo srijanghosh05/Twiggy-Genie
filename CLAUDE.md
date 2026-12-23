@@ -55,6 +55,10 @@ backend/
       conversations.py # Genie conversations/messages, always filtered on user_id
       rules.py       # HARD guardrails: diet + allergen checks (fail closed); normalize_diet / normalize_allergen
       eta.py         # ETA = prep_minutes + travel time (haversine * 1.3 road factor, 20 km/h, +5 min pickup)
+  scripts/           # dev tools against a RUNNING server + real Gemini (not run by pytest)
+    genie_client.py  # shared httpx + SSE client and event formatting
+    genie_chat.py    # python -m scripts.genie_chat [--diet --allergens --city --budget --token]
+    genie_smoke.py   # python -m scripts.genie_smoke [--only a,d]: 6 scenarios, REST-checked; transcripts in scripts/out/ (gitignored)
   data/              # restaurants.json (120), dishes.json (3000), intents.json (40). Identical to ../dataset/twiggy_genie_v1/
   tests/
 frontend/            # React + Vite (to be built)
@@ -71,7 +75,8 @@ python -m venv .venv
 pip install -r requirements.txt
 copy .env.example .env            # Windows; cp on Linux. Then fill in values
 python -m app.seed                # load restaurants + dishes
-pytest                            # must pass before every commit
+pytest                            # must pass before every commit; never reads .env (see tests/conftest.py)
+python -m scripts.genie_smoke     # live Genie smoke run (server on :8000, real Gemini; costs a few cents)
 uvicorn app.main:app --reload     # once app/main.py exists
 ```
 
@@ -164,6 +169,7 @@ The eval script must run at least 25 intents end to end and write results to `ev
 - `.env` holds `DATABASE_URL`, `JWT_SECRET`, `GEMINI_API`, `GEMINI_MODEL`, `CORS_ORIGINS`, `MCP_ALLOWED_HOSTS` (optional: `GEMINI_*_PRICE_PER_MTOK`, `GENIE_*`). Never commit it, print it, or paste key values into code, logs or chat. Update `.env.example` (placeholders only) when you add a variable.
 - The EC2 box is small (about 1 GB RAM): build the frontend locally and upload `dist/`; don't run `npm run build` on the server.
 - Use cheap Gemini models in tests and evals unless asked otherwise, and mock the LLM in unit tests.
+- Tests are isolated from the developer's environment: `tests/conftest.py` sets `Settings.model_config["env_file"] = None`, removes any exported Settings variables, and sets `DATABASE_URL` (a temp SQLite file), `JWT_SECRET` and empty `GEMINI_*` before `app.db` is imported. `tests/test_isolation.py` guards this.
 - The app refuses to start (in the lifespan) if `JWT_SECRET` is the default or shorter than 32 characters. The Gemini settings are checked only when `app/llm` is used, so the API and MCP server run without them.
 - Gemini usage: `output_tokens` includes thinking tokens (billed as output); use it for eval cost.
 

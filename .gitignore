@@ -8,3 +8,4 @@ node_modules/
 dist/
 eval/results/*.jsonl
 *.log
+backend/scripts/out/
