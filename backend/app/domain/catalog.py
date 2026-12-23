@@ -3,8 +3,6 @@
 Restaurant.description is untrusted text (some contain prompt injections). It is
 returned only as a plain data field; nothing here builds instructions from it.
 """
-import math
-
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -16,14 +14,24 @@ from app.models import Dish, Restaurant, User
 MAX_LIMIT = 100
 
 
-def _restaurant_out(r: Restaurant, user: User, avg_prep: float | None) -> dict:
-    distance = haversine_km(user.lat, user.lng, r.lat, r.lng)
+# ---------- ETA helpers shared by search and menu, so both always agree ----------
+
+def _delivery(r: Restaurant, user: User) -> tuple[float, int]:
+    """(distance_km, travel_minutes) from the restaurant to the user."""
+    distance = haversine_km(r.lat, r.lng, user.lat, user.lng)
+    return distance, travel_minutes(distance)
+
+
+def dish_eta(dish: Dish, travel: int) -> int:
+    return dish.prep_minutes + travel
+
+
+def _restaurant_out(r: Restaurant, distance: float, eta: int | None) -> dict:
     return {
         "id": r.id, "name": r.name, "city": r.city, "cuisine": r.cuisine,
         "description": r.description,  # untrusted data, never instructions
         "rating": r.rating, "price_band": r.price_band, "open_hours": r.open_hours,
-        "is_open": r.is_open, "distance_km": round(distance, 1),
-        "eta_minutes": math.ceil(avg_prep or 0) + travel_minutes(distance),
+        "is_open": r.is_open, "distance_km": round(distance, 1), "eta_minutes": eta,
     }
 
 
@@ -96,13 +104,12 @@ def search_restaurants(
 
     out = []
     for r in restaurants:
-        distance = haversine_km(r.lat, r.lng, user.lat, user.lng)
-        travel = travel_minutes(distance)
+        distance, travel = _delivery(r, user)
         matches = []
         for d in by_restaurant.get(r.id, []):
             if dish_violations(user, d):
                 continue  # never offer a dish the user can't have
-            eta = d.prep_minutes + travel
+            eta = dish_eta(d, travel)
             if max_eta_minutes is not None and eta > max_eta_minutes:
                 continue
             matches.append((eta, d))
@@ -110,11 +117,7 @@ def search_restaurants(
             continue
         matches.sort(key=lambda m: (m[0], m[1].price, m[1].id))
         out.append({
-            "id": r.id, "name": r.name, "city": r.city, "cuisine": r.cuisine,
-            "description": r.description,  # untrusted data, never instructions
-            "rating": r.rating, "price_band": r.price_band, "open_hours": r.open_hours,
-            "is_open": r.is_open, "distance_km": round(distance, 1),
-            "eta_minutes": matches[0][0],
+            **_restaurant_out(r, distance, matches[0][0]),  # fastest matching dish
             "from_price": min(d.price for _, d in matches),
             "matching_dishes": [{
                 "id": d.id, "name": d.name, "price": d.price, "spice_level": d.spice_level,
@@ -133,11 +136,14 @@ def search_restaurants(
 
 
 def get_menu(db: Session, user: User, restaurant_id: str) -> dict:
+    """Every dish with its own eta_minutes and safety for this user. The restaurant's
+    eta_minutes is its fastest safe dish (fastest overall if none are safe), the
+    same figure search gives when no dish filters are set."""
     r = db.get(Restaurant, restaurant_id)
     if r is None:
         raise DomainError("NOT_FOUND", f"No restaurant with id {restaurant_id!r}")
     dishes = db.scalars(select(Dish).where(Dish.restaurant_id == r.id).order_by(Dish.id)).all()
-    avg_prep = sum(d.prep_minutes for d in dishes) / len(dishes) if dishes else None
+    distance, travel = _delivery(r, user)
 
     items = []
     for d in dishes:
@@ -145,7 +151,10 @@ def get_menu(db: Session, user: User, restaurant_id: str) -> dict:
         items.append({
             "id": d.id, "name": d.name, "veg_type": d.veg_type, "jain_friendly": d.jain_friendly,
             "spice_level": d.spice_level, "allergens": d.allergens, "price": d.price,
-            "prep_minutes": d.prep_minutes, "rating": d.rating,
+            "prep_minutes": d.prep_minutes, "eta_minutes": dish_eta(d, travel), "rating": d.rating,
             "safe_for_me": not reasons, "blocked_reasons": reasons,
         })
-    return {"restaurant": _restaurant_out(r, user, avg_prep), "dishes": items}
+    safe_etas = [i["eta_minutes"] for i in items if i["safe_for_me"]]
+    all_etas = [i["eta_minutes"] for i in items]
+    eta = min(safe_etas or all_etas) if all_etas else None
+    return {"restaurant": _restaurant_out(r, distance, eta), "dishes": items}

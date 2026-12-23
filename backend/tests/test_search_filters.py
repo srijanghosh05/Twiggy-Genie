@@ -46,6 +46,59 @@ def test_result_shape_and_eta_per_dish(seeded_client):
             assert set(d) == {"id", "name", "price", "spice_level", "veg_type", "eta_minutes", "safe_for_me"}
 
 
+@pytest.mark.parametrize("profile", [
+    {}, {"diet": "veg", "allergens": ["peanuts"]}, {"diet": "jain"}, {"city": "Mumbai"},
+])
+def test_search_and_menu_agree_on_restaurant_eta(seeded_client, profile):
+    u = make_user(seeded_client, **profile)
+    rs = search(seeded_client, u)  # no dish filters: matching dishes = safe dishes
+    assert rs
+    for r in rs:
+        menu = seeded_client.get(f"/restaurants/{r['id']}/menu", headers=h(u)).json()
+        assert menu["restaurant"]["eta_minutes"] == r["eta_minutes"], r["id"]
+        assert menu["restaurant"]["distance_km"] == r["distance_km"]
+        menu_dishes = {d["id"]: d for d in menu["dishes"]}
+        for d in r["matching_dishes"]:
+            assert menu_dishes[d["id"]]["eta_minutes"] == d["eta_minutes"]
+            assert menu_dishes[d["id"]]["safe_for_me"] is True
+
+
+def _r001_setup(fastest_allergens, other_allergens):
+    """Make R001's dishes deterministic: one clearly fastest dish, the rest slower."""
+    with dbmod.SessionLocal() as s:
+        r001 = s.get(Restaurant, "R001")
+        dishes = sorted(r001.dishes, key=lambda d: d.id)
+        fastest, others = dishes[0], dishes[1:]
+        fastest.prep_minutes, fastest.veg_type, fastest.allergens = 5, "veg", fastest_allergens
+        for i, d in enumerate(others):
+            d.prep_minutes, d.veg_type, d.allergens = 20 + i, "veg", other_allergens
+        s.commit()
+        lat, lng = city_centre("Bengaluru")
+        travel = travel_minutes(haversine_km(r001.lat, r001.lng, lat, lng))
+        return fastest.id, travel, {d.id: d.prep_minutes for d in dishes}
+
+
+def test_menu_dish_eta_and_fastest_safe_dish(seeded_client):
+    fastest_id, travel, prep = _r001_setup(["peanut"], [])  # fastest dish is unsafe
+    u = make_user(seeded_client, allergens=["peanuts"])
+    menu = seeded_client.get("/restaurants/R001/menu", headers=h(u)).json()
+    for d in menu["dishes"]:
+        assert d["eta_minutes"] == prep[d["id"]] + travel
+    assert {d["id"]: d["safe_for_me"] for d in menu["dishes"]}[fastest_id] is False
+    assert menu["restaurant"]["eta_minutes"] == 20 + travel  # fastest SAFE dish, not 5 + travel
+    r001 = next(r for r in search(seeded_client, u) if r["id"] == "R001")
+    assert r001["eta_minutes"] == menu["restaurant"]["eta_minutes"]
+
+
+def test_menu_eta_falls_back_to_fastest_dish_when_nothing_is_safe(seeded_client):
+    _, travel, _ = _r001_setup(["peanut"], ["peanut"])  # every dish unsafe
+    u = make_user(seeded_client, allergens=["peanuts"])
+    menu = seeded_client.get("/restaurants/R001/menu", headers=h(u)).json()
+    assert not any(d["safe_for_me"] for d in menu["dishes"])
+    assert menu["restaurant"]["eta_minutes"] == 5 + travel
+    assert "R001" not in [r["id"] for r in search(seeded_client, u)]  # nothing safe to offer
+
+
 # ---------- each filter alone ----------
 
 def test_veg_only(seeded_client):

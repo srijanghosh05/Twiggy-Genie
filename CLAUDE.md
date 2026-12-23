@@ -107,7 +107,7 @@ Domain functions raise `DomainError`; REST returns `{"error": {"code", "message"
 
 `GET /restaurants` / `search_restaurants`: `city` (default: the user's), `cuisine`, `q` (name), `open_only` (default true), `veg_only`, `max_price` (dish ₹), `min_rating` (restaurant), `max_eta_minutes`, `min_spice` (dish, 0–5), `sort_by` = `eta` (default) | `rating` | `price` | `distance`, `limit` (max 100). Limits are inclusive.
 
-Dish-aware: a restaurant is listed only if at least one dish passes the dish filters **and** `check_dish_for_user` for the caller, even with no filters given. Each result has up to 5 `matching_dishes` (fastest first), `eta_minutes` (its fastest matching dish), `from_price` (cheapest matching dish) and `distance_km`. Dish ETA = `prep_minutes` + `travel_minutes(restaurant → user)`.
+Dish-aware: a restaurant is listed only if at least one dish passes the dish filters **and** `check_dish_for_user` for the caller, even with no filters given. Each result has up to 5 `matching_dishes` (fastest first), `eta_minutes` (its fastest matching dish), `from_price` (cheapest matching dish) and `distance_km`. Dish ETA = `prep_minutes` + `travel_minutes(restaurant → user)`. `get_menu` uses the same helpers (`_delivery`, `dish_eta`): every dish has `eta_minutes`, and the restaurant's is its fastest safe dish (fastest overall if none are safe), so it matches search with no dish filters.
 
 Diet input accepts `non-veg` / `non veg` (any case) as `nonveg` via `normalize_diet`; any other unknown diet is refused.
 
@@ -133,5 +133,5 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Status (2026-12-23)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, 117 passing tests.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, 123 passing tests.
 Not started: MCP server at `/mcp`, Genie agent, frontend, eval script, deployment.
