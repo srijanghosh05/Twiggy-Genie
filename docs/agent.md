@@ -1,0 +1,127 @@
+# Genie agent
+
+Genie is the chat assistant in the Twiggy app. It works through Twiggy's own MCP tools, the same `/mcp` endpoint any outside MCP client uses. It never calls `app.domain` directly.
+
+```
+browser ──SSE── POST /api/genie/conversations/{id}/messages   (routers/genie.py)
+                     │
+                     ▼
+               agent/loop.py  run_turn()
+               │    ▲    │
+      Gemini   │    │    │  MCP SDK client, Streamable HTTP, user's JWT  (agent/mcp_link.py)
+   (llm/gemini)│    │    ▼
+               ▼    │   /mcp  (in-process, Host: genie.internal) → mcp_server → domain
+            agent/gate.py  ── decides every place_order before it reaches MCP
+```
+
+## API
+
+Auth is the same JWT bearer token as the REST API.
+
+| Route | Returns |
+|---|---|
+| `POST /api/genie/conversations` | `{id}` |
+| `GET /api/genie/conversations/{id}` | `{id, created_at, messages: [{id, role, text, content, created_at}]}` |
+| `POST /api/genie/conversations/{id}/messages` `{text}` (1–2000 chars) | `text/event-stream` |
+
+Another user's conversation returns 404 `NOT_FOUND`, and that check runs before streaming starts. Each SSE event is `event: <type>` followed by `data: <json>`:
+
+| Event | Data |
+|---|---|
+| `text_delta` | `{text}` |
+| `tool_call` | `{id, name, args}` |
+| `tool_result` | `{id, name, ok, summary, error_code?}` |
+| `cart` | `{cart}`, the fresh cart after any successful cart change or order |
+| `gate_blocked` | `{reason}` |
+| `error` | `{code, message}`: `TOOL_LIMIT`, `TIMEOUT`, `LLM_NOT_CONFIGURED`, `AGENT_ERROR` |
+| `done` | `{tool_calls, latency_ms, input_tokens, output_tokens, cost_usd}`, always last |
+
+`cost_usd = (input_tokens × GEMINI_INPUT_PRICE_PER_MTOK + output_tokens × GEMINI_OUTPUT_PRICE_PER_MTOK) / 1e6`. Both prices default to 0. `output_tokens` includes thinking tokens.
+
+## The loop (one user message = one turn)
+
+1. Save the user message, then load the conversation history.
+2. Open an MCP session as the user and list the tools. These become Gemini function declarations (name, description, input JSON schema).
+3. Send the history, the tools and `SYSTEM_PROMPT` to the model, streaming text as `text_delta`.
+4. Save the model's raw message. It is replayed unchanged in later calls, because thinking models attach thought signatures that must come back as they were sent.
+5. If the model made no function calls, the turn is over. Otherwise run each call:
+   - `place_order` goes through the gate first.
+   - Everything else goes straight to MCP.
+
+   Save the results as one `tool` message and go back to step 3.
+6. Limits:
+   - `GENIE_MAX_TOOL_CALLS` (12) per turn.
+   - `GENIE_TURN_TIMEOUT_SECONDS` (90) for the whole turn, checked at every model chunk and tool call.
+
+   When either is hit, the user gets a plain-language message plus an `error` event. Any function calls left unanswered get synthetic error results, so the stored history stays valid for the next turn.
+
+Tool errors such as `ALLERGEN: ...` are passed back to the model as function responses `{error, code}`, so it can explain them and offer alternatives.
+
+### Why MCP in-process
+
+`mcp_link.open_mcp` uses the MCP SDK's `streamable_http_client` over `httpx2.ASGITransport(app)`. It goes through the same `/mcp` route, bearer auth, tool schemas and DomainError mapping as an outside client, but without a socket or port. Set `GENIE_MCP_URL` to use a real URL instead.
+
+The in-memory MCP transport wasn't used because it carries no HTTP headers, and tool auth reads the bearer token from the headers.
+
+In-process requests send `Host: genie.internal`. `main.py` always adds exactly that host to the MCP transport-security allow-list, so Genie keeps working when `MCP_ALLOWED_HOSTS` lists only the public domain. `.internal` is reserved for private use, so a DNS-rebinding page can't make a browser send it. Every other host is still checked, and an outside request with an unlisted Host gets 421.
+
+## The confirmation gate (`agent/gate.py`)
+
+A `place_order` call is allowed only if all of these hold:
+
+1. There is a successful `preview_order` in this conversation, with no successful cart change (`add_to_cart`, `update_cart_item`, `remove_from_cart`, `clear_cart`) or placed order after it.
+2. The call's `confirmation_id` is that preview's id.
+3. The latest user message came after the preview and is an explicit yes.
+4. For a high-value preview (total above ₹2000), the gate has already blocked once with "tell the user the total ₹X is above ₹2000 and ask again", and the user said yes again in a later message.
+
+The gate, not the model, sets `confirm_high_value`. It is true only after rule 4 has passed.
+
+A blocked call never reaches MCP. The model gets a `GATE_BLOCKED` tool error explaining what to do, and the UI gets a `gate_blocked` event. The gate's state comes entirely from the stored messages, so it can't drift from what actually happened in the conversation.
+
+**Yes detection** matches whole words and phrases, ignoring case and punctuation, so "no" never matches inside "know" or "nothing".
+
+- Yes: yes, yeah, yep, yup, haan, ok, okay, sure, confirm(ed), yes please, place it, place the order, place order, order it, go ahead, do it, go for it, kar do, order kar do.
+- Negation: it fails closed, so any negation or change word cancels a yes. The list: no, not, nope, never, don't, wait, hold (on), but, instead, actually, change, cancel, stop, remove, add, swap, make it, nahi, mat. "yes but make it two" is not a yes; "I know, yes" is.
+
+### Why the gate is in code
+
+Placing an order spends the user's money and can't be undone, so it can't depend on the model following the prompt. A prompt injection in a restaurant description, a hallucinated "the user agreed", or a model that skips the second ₹2000 question would all be enough to place an order the user never approved. The gate reads only what the user actually typed and what the tools actually returned.
+
+The MCP server's own checks still apply after the gate: confirmation expiry, owner, cart hash and `confirm_high_value`. The prompt asks the model to behave well, and the code makes sure it does.
+
+## Ask vs act
+
+The prompt (`agent/prompt.py`) tells the model:
+
+- **Act** when the request has a concrete hook (a dish, cuisine, spice level, price, time or reorder): search, add, preview, then "Shall I place it?".
+- **Ask** exactly one short question with 2–3 options when it has none ("I'm hungry"), and change nothing.
+- Use `get_profile` for defaults (city, diet, allergens, budget). Message constraints may only make them stricter.
+
+Diet, allergen and closed-restaurant rules are enforced by the domain layer behind MCP, whatever the model asks for.
+
+## Storage
+
+These two tables are created by `create_all`; existing tables are unchanged.
+
+- `conversations(id, user_id, created_at)`
+- `messages(id, conversation_id, role, content JSON, created_at)`, where role is one of:
+  - `user`: `{text}`
+  - `model`: Gemini `Content`, dumped as JSON
+  - `tool`: `{results: [{id, name, ok, result | error_code+error, gate_kind?}]}`
+
+Every query goes through `domain/conversations._own`, which filters on `user_id`.
+
+## Tests
+
+- `tests/test_agent_gate.py`: yes/negation phrases and every gate rule, as pure functions.
+- `tests/test_genie.py`: real routes, real in-process MCP and the real gate, with a scripted model (no network or key). Covers:
+  - the happy path
+  - no yes → blocked; a yes in the preview turn → blocked; yes after a cart change → blocked
+  - high value needing two yeses
+  - "make it two"
+  - a vague request
+  - an ALLERGEN error passed back to the model
+  - SSE order and `done` metrics
+  - isolation between users
+  - the tool cap, the timeout, an unconfigured LLM, an unexpected error
+  - `MCP_ALLOWED_HOSTS=twiggy.example.com` (Genie works; another Host gets 421)

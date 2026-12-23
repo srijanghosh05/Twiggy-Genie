@@ -44,6 +44,9 @@ class LLMReply:
     text: str = ""
     function_calls: list[FunctionCall] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
+    # The raw model message. Replay it as-is in later requests: thinking models attach
+    # thought signatures to function calls that must be sent back unchanged.
+    content: types.Content | None = None
 
 
 def _require_settings() -> tuple[str, str]:
@@ -113,7 +116,9 @@ def _calls(parts: list[types.Part]) -> list[FunctionCall]:
 
 def parse_response(response: types.GenerateContentResponse) -> LLMReply:
     parts = _parts(response)
-    return LLMReply(text=_text(parts), function_calls=_calls(parts), usage=_usage(response.usage_metadata))
+    content = types.Content(role="model", parts=parts) if parts else None
+    return LLMReply(text=_text(parts), function_calls=_calls(parts),
+                    usage=_usage(response.usage_metadata), content=content)
 
 
 async def generate(
@@ -136,11 +141,12 @@ async def stream(
     text, every function call and the token usage."""
     model = model_name()
     client = client or get_client()
-    text, calls, usage = [], [], Usage()
+    text, calls, usage, all_parts = [], [], Usage(), []
     chunks = await client.aio.models.generate_content_stream(
         model=model, contents=contents, config=_config(tools, system))
     async for chunk in chunks:
         parts = _parts(chunk)
+        all_parts.extend(parts)
         piece = _text(parts)
         if piece:
             text.append(piece)
@@ -148,4 +154,5 @@ async def stream(
         calls.extend(_calls(parts))
         if chunk.usage_metadata is not None:
             usage = _usage(chunk.usage_metadata)  # cumulative; the last chunk has the totals
-    yield LLMReply(text="".join(text), function_calls=calls, usage=usage)
+    content = types.Content(role="model", parts=all_parts) if all_parts else None
+    yield LLMReply(text="".join(text), function_calls=calls, usage=usage, content=content)

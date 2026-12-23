@@ -8,7 +8,7 @@ It is graded by automated tests and an intent-based eval, so correctness and saf
 
 ## Stack
 
-- **Backend:** Python 3.10+, FastAPI, SQLAlchemy 2.0 (typed `Mapped[...]` models), pydantic-settings
+- **Backend:** Python 3.11+ (mcp 2.x requires it), FastAPI, SQLAlchemy 2.0 (typed `Mapped[...]` models), pydantic-settings
 - **DB:** SQLite (`backend/twiggy.db`) for local dev and tests; Neon Postgres (`postgresql+psycopg://...`) in production
 - **Auth:** JWT (pyjwt) + bcrypt password hashes
 - **MCP:** `mcp` 2.x `MCPServer` (FastMCP was renamed in mcp 2), Streamable HTTP, stateless, JSON responses, mounted on the FastAPI app at exactly `/mcp`
@@ -23,16 +23,22 @@ backend/
   app/
     config.py        # Settings from env / backend/.env (all tunables live here); check_secrets() for startup
     db.py            # engine, SessionLocal, init_db(), get_db() dependency, session_scope()
-    models.py        # User, Restaurant, Dish, Cart, CartItem, Confirmation, Order
+    models.py        # User, Restaurant, Dish, Cart, CartItem, Confirmation, Order, Conversation, Message
     seed.py          # python -m app.seed  (idempotent, uses db.merge)
     main.py          # FastAPI app: CORS, /health, routers, MCP mounted last at /mcp; lifespan runs init_db + MCP session manager
-    deps.py          # get_current_user (Bearer JWT -> User)
+    deps.py          # get_current_user (Bearer JWT -> User), current_token (raw JWT, forwarded by Genie to /mcp)
     routers/         # thin: parse request, call one domain function, return its result
       auth.py        # POST /auth/signup, POST /auth/login (both return a JWT), GET /auth/me
       eval.py        # POST /api/eval/token (organiser's contract): fresh eval user -> {"token"}
       restaurants.py # GET /restaurants (filters below), GET /restaurants/{id}/menu
       cart.py        # GET/DELETE /cart, POST /cart/items, PATCH/DELETE /cart/items/{dish_id}
       orders.py      # POST /orders/preview, POST /orders, GET /orders, GET /orders/{id}, POST /orders/{id}/cancel
+      genie.py       # /api/genie/conversations (create, read), .../{id}/messages -> SSE; get_llm dependency
+    agent/           # Genie (see docs/agent.md); talks to Twiggy ONLY through our /mcp
+      loop.py        # run_turn(): model <-> MCP tool loop, SSE events, tool-call cap + turn timeout, metrics
+      mcp_link.py    # MCP SDK client over Streamable HTTP with the user's JWT (in-process, Host genie.internal)
+      gate.py        # confirmation gate for place_order, derived from stored messages; yes detection
+      prompt.py      # SYSTEM_PROMPT (behaviour only; safety is enforced in code)
     llm/
       gemini.py      # get_client(), generate() / stream() -> text, function calls, token usage; auto function calling off
     mcp_server/      # thin MCP layer: auth from bearer token, one domain call per tool
@@ -46,6 +52,7 @@ backend/
       cart.py        # get_cart, add_item (retries once on a cart-creation race), set_qty, remove_item, clear_cart, price_cart
       orders.py      # preview_order, place_order (atomic confirmation claim), list_orders, get_order,
                      # order_status (computed), cancel_order
+      conversations.py # Genie conversations/messages, always filtered on user_id
       rules.py       # HARD guardrails: diet + allergen checks (fail closed); normalize_diet / normalize_allergen
       eta.py         # ETA = prep_minutes + travel time (haversine * 1.3 road factor, 20 km/h, +5 min pickup)
   data/              # restaurants.json (120), dishes.json (3000), intents.json (40). Identical to ../dataset/twiggy_genie_v1/
@@ -116,6 +123,16 @@ Domain functions raise `DomainError`; REST returns `{"error": {"code", "message"
 - `MCP_ALLOWED_HOSTS` (DNS-rebinding protection) must include the public host when deployed, or `/mcp` returns 421.
 - Tests drive the real endpoint in-process: `tests/mcp_util.py` (SDK client over `httpx2.ASGITransport`, app lifespan running).
 
+## Genie agent (module M4)
+
+Details in `docs/agent.md`.
+- `POST /api/genie/conversations` → `{id}`, `GET /api/genie/conversations/{id}`, `POST .../{id}/messages {text}` → SSE events `text_delta`, `tool_call`, `tool_result`, `cart`, `gate_blocked`, `error`, `done` (always last: tool_calls, latency_ms, tokens, cost_usd).
+- Genie uses only MCP: tools are listed per turn and turned into Gemini declarations. No direct domain calls from `app/agent`.
+- `place_order` goes through `agent/gate.py` first. It needs the latest preview's id, no cart change since, and an explicit yes after the preview, plus a second yes after the ₹2000 warning for high value. The gate sets `confirm_high_value`. A blocked call returns `GATE_BLOCKED` to the model and never reaches MCP. Yes detection is whole-word and fail-closed (any negation cancels).
+- `main.py` always allows Host `genie.internal` for `/mcp` (Genie's in-process calls); every other host still goes through `MCP_ALLOWED_HOSTS`.
+- Limits: `GENIE_MAX_TOOL_CALLS` (12), `GENIE_TURN_TIMEOUT_SECONDS` (90). Cost from `GEMINI_INPUT_PRICE_PER_MTOK` / `GEMINI_OUTPUT_PRICE_PER_MTOK` (default 0).
+- Tests mock the model by overriding the `get_llm` dependency (`tests/test_genie.py`, `ScriptedLLM`).
+
 ## Order lifecycle (organiser's contract)
 
 `PLACED` → `ACCEPTED` → `PREPARING` → `OUT_FOR_DELIVERY` → `DELIVERED`, computed, not stored (no schema change): one stage per `sim_seconds_per_stage` since `placed_at`, so DELIVERED after 4 stages. `cancelled_at` set means `CANCELLED`, and the timeline stops there. `order_out` returns `status` and `timeline` (each stage reached, with its time). Cancel only while `PLACED`, `ACCEPTED` or `PREPARING`. Clock-dependent domain functions take an optional `now` so tests never sleep.
@@ -144,7 +161,7 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Secrets and cost
 
-- `.env` holds `DATABASE_URL`, `JWT_SECRET`, `GEMINI_API`, `GEMINI_MODEL`, `CORS_ORIGINS`, `MCP_ALLOWED_HOSTS`. Never commit it, print it, or paste key values into code, logs or chat. Update `.env.example` (placeholders only) when you add a variable.
+- `.env` holds `DATABASE_URL`, `JWT_SECRET`, `GEMINI_API`, `GEMINI_MODEL`, `CORS_ORIGINS`, `MCP_ALLOWED_HOSTS` (optional: `GEMINI_*_PRICE_PER_MTOK`, `GENIE_*`). Never commit it, print it, or paste key values into code, logs or chat. Update `.env.example` (placeholders only) when you add a variable.
 - The EC2 box is small (about 1 GB RAM): build the frontend locally and upload `dist/`; don't run `npm run build` on the server.
 - Use cheap Gemini models in tests and evals unless asked otherwise, and mock the LLM in unit tests.
 - The app refuses to start (in the lifespan) if `JWT_SECRET` is the default or shorter than 32 characters. The Gemini settings are checked only when `app/llm` is used, so the API and MCP server run without them.
@@ -152,5 +169,5 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Status (2026-12-23)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, 163 passing tests.
-Not started: Genie agent, frontend, eval script, deployment.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, Genie agent backend (MCP tool loop, confirmation gate, SSE API, conversations), 247 passing tests.
+Not started: frontend, eval script, deployment.

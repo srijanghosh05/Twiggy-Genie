@@ -107,6 +107,7 @@ async def test_generate_parses_text_function_calls_and_usage(configured):
     assert out.function_calls == [gemini.FunctionCall(name="add_to_cart",
                                                       args={"dish_id": "D0001", "qty": 2}, id="call-1")]
     assert out.usage == gemini.Usage(input_tokens=120, output_tokens=55, thinking_tokens=40, total_tokens=175)
+    assert out.content.role == "model" and len(out.content.parts) == 3  # raw, for replay
 
 
 async def test_generate_sends_model_tools_system_and_disables_auto_calls(configured):
@@ -133,6 +134,7 @@ async def test_generate_without_tools_and_empty_response(configured):
     models = FakeModels(reply=types.GenerateContentResponse(candidates=[]))
     out = await gemini.generate("hi", client=FakeClient(models))
     assert out == gemini.LLMReply()
+    assert out.content is None
     assert models.calls[0]["config"].tools is None
 
 
@@ -155,6 +157,7 @@ async def test_stream_yields_chunks_then_final_reply(configured):
     assert final.text == "Hello! "
     assert final.function_calls == [gemini.FunctionCall(name="view_cart", args={})]
     assert final.usage == gemini.Usage(input_tokens=50, output_tokens=10, thinking_tokens=2, total_tokens=60)
+    assert [p.text or p.function_call.name for p in final.content.parts] == ["Hel", "lo! ", "view_cart"]
     assert models.calls[0]["config"].automatic_function_calling.disable is True
 
 

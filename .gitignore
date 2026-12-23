@@ -7,3 +7,4 @@ venv/
 node_modules/
 dist/
 eval/results/*.jsonl
+*.log

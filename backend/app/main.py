@@ -12,8 +12,9 @@ from mcp.server.transport_security import TransportSecuritySettings
 from app.config import check_secrets, get_settings
 from app.db import init_db
 from app.domain.errors import DomainError
+from app.agent.mcp_link import INTERNAL_HOST
 from app.mcp_server.server import build_mcp_server
-from app.routers import auth, cart, eval, orders, restaurants
+from app.routers import auth, cart, eval, genie, orders, restaurants
 
 LOCAL_ORIGINS = ["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"]
 
@@ -32,7 +33,9 @@ def create_app() -> FastAPI:
         stateless_http=True,
         json_response=True,
         transport_security=TransportSecuritySettings(
-            allowed_hosts=_split(settings.mcp_allowed_hosts),
+            # Genie's in-process MCP calls use Host: genie.internal (see app/agent/mcp_link.py);
+            # allow exactly that, so the check stays on for every outside host.
+            allowed_hosts=_split(settings.mcp_allowed_hosts) + [INTERNAL_HOST],
             allowed_origins=LOCAL_ORIGINS + origins,
         ),
     )
@@ -62,7 +65,7 @@ def create_app() -> FastAPI:
         headers = {"WWW-Authenticate": "Bearer"} if exc.http_status == 401 else None
         return JSONResponse(status_code=exc.http_status, content=exc.to_dict(), headers=headers)
 
-    for module in (auth, eval, restaurants, cart, orders):
+    for module in (auth, eval, genie, restaurants, cart, orders):
         app.include_router(module.router)
 
     # Last, so FastAPI routes match first. The sub-app serves exactly /mcp.

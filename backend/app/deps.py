@@ -29,3 +29,11 @@ def get_current_user(
     if user is None:
         raise unauthorized
     return user
+
+
+def current_token(
+    user: User = Depends(get_current_user),
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
+) -> str:
+    """The caller's raw, already-validated bearer token (Genie forwards it to /mcp)."""
+    return creds.credentials

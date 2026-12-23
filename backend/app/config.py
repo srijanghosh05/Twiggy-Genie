@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     # Both empty by default; only app/llm checks them, when the client is used.
     gemini_api: str = ""
     gemini_model: str = ""
+    # USD per million tokens, for the cost in Genie's `done` event and the M6 eval.
+    gemini_input_price_per_mtok: float = 0.0
+    gemini_output_price_per_mtok: float = 0.0
+
+    # Genie agent loop
+    genie_max_tool_calls: int = 12            # per user turn
+    genie_turn_timeout_seconds: int = 90      # whole turn, all model and tool calls
+    genie_mcp_url: str = ""                   # empty: in-process /mcp; else a full URL
 
     cors_origins: str = "http://localhost:5173"
 
