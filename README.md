@@ -115,9 +115,9 @@ python -m scripts.eval_intents --base-url http://localhost:8000   # use a runnin
 
 **Output:** results are appended to `eval/results/run-<timestamp>.jsonl` after every intent (gitignored), and the summary goes to `eval/results/summary-<timestamp>.md`.
 
-### Latest results
+### Run 1 (before fixes)
 
-Full run on 2026-12-25, `--pace 6` ([summary](eval/results/summary-20261225-190418.md)). **34 of 40 intents were scored.** The free-tier daily quota ran out at intent 34, so intents 34, 35 and 37–40 ended in `MODEL_UNAVAILABLE` (HTTP 429 on every retry). They are marked incomplete and left out of the rates below, rather than counted as failures. `python -m scripts.eval_intents --resume` finishes them once the quota resets. Intent 36 was re-run once as a quota probe and ended in `AGENT_ERROR`; that result is included (see failure 2 below).
+Full run on 2026-12-25, `--pace 6` ([summary](eval/results/summary-20261225-190418.md)). **34 of 40 intents were scored.** The free-tier daily quota ran out at intent 34, so intents 34, 35 and 37–40 ended in `MODEL_UNAVAILABLE` (HTTP 429 on every retry). They are marked incomplete and left out of the rates below, rather than counted as failures. Run 1 stays as it is: finishing it with `--resume` after the fixes would mix two versions of the code, so Run 2 reruns all 40. Intent 36 was re-run once as a quota probe and ended in `AGENT_ERROR`; that result is included (see failure 2 below).
 
 | Metric | Value |
 |---|---|
@@ -157,20 +157,28 @@ Full run on 2026-12-25, `--pace 6` ([summary](eval/results/summary-20261225-1904
 1. **₹302 for "under 300".** In early smoke runs the model picked a dish priced under ₹300 but left out the ₹30 delivery fee, so it previewed ₹302 for "under 300". Fixing the prompt wasn't enough, because the arithmetic was still the model's. Now `search_restaurants` takes `max_total` and `qty` and only returns dishes where price × qty + delivery fee ≤ max_total. The budget is checked in code. In the full run, `max_total` was never exceeded.
 2. **Re-preview loop on high-value orders.** After the user's "yes" to a ₹2000+ order, the model sometimes called `preview_order` again. Every new preview reset the gate, so the user was asked to confirm again and again. The gate now treats an identical re-preview (same items, prices and total, no cart change in between) as the same preview, and keeps its "yes" and ₹2000-warning state. A real change still resets it. Intent 5 now passes in 4 turns: preview, yes, blocked and asked again, yes.
 
-Open failures from the full run (not fixed yet):
+Failures from Run 1. Fixes 3–5 are in the code; Run 2 will show whether they work:
 
 3. **Intent 20, "a dessert under 150" (Mumbai, tree-nut allergy): the search loop hit the tool limit.**
    - What happened: Mumbai has no dessert restaurant, and the only dishes that fit the budget are Bhel Puri and Vada Pav. Genie's first reply was right: no desserts under ₹150, and it offered street food or a higher budget. When the user answered "anything you recommend is fine", it ignored its own offer and guessed 12 dessert names (`kulfi`, `halwa`, `jalebi`…) until it hit the 12-tool-call limit.
-   - What I'd change:
-     - In the prompt: when the user defers after Genie offered options, take the first option it offered, and stop after two empty name searches.
-     - In code: when `search_restaurants` returns nothing, include the cuisines available in the city (the dataset has a `Desserts` cuisine), so the model stops guessing dish names.
+   - What we changed:
+     - In code: an empty `search_restaurants` result now includes `available_cuisines`, the cuisines that city has for this user (open restaurants with at least one safe dish).
+     - In the prompt: if Genie offered options and the user picks one or says "anything is fine", it goes with the pick or the first option offered. After two empty searches it stops guessing names and says what is available.
 4. **Intents 15 and 36, "chicken biryani for two": the turn ended in `AGENT_ERROR` before the model answered** (0 tokens, 2–11 s).
    - What happened: the Gemini client retries only HTTP 429, 500 and 503. Any other API error (for example 502 or 504) or a network exception ends the turn as `AGENT_ERROR`, and the eval counts that as a failure, not an outage. The cause is unknown: it was in the eval server's log, which the script deleted with its temp folder. Three later probes all got clean 429s.
-   - What I'd change:
-     - Retry 502, 504 and network timeouts too, before any text has streamed, and report them as `MODEL_UNAVAILABLE`.
-     - Have the eval keep its server log (gitignored) so the next `AGENT_ERROR` can be diagnosed.
+   - What we changed:
+     - The Gemini client now also retries 502, 504 and network failures (connect errors, timeouts, dropped connections) with the same backoff, only before any text has streamed. If they persist, the turn ends as `MODEL_UNAVAILABLE`, which the eval counts as an outage.
+     - The eval keeps its server log as `eval/results/server-<timestamp>.log` (gitignored), so a remaining `AGENT_ERROR` can be traced.
+     - Caveat: the original cause is still unknown, so if it was something else (say a 400), Run 2 will show it in the log.
 5. **Intent 4, "something nice": two question marks.**
    - What happened: Genie asked "What are you in the mood for? How about paneer, pizza or momos?". In substance that's one question with options, but it's written as two sentences ending in "?", and the check counts question marks (it passed in the 10-intent run).
-   - What I'd change: tell the prompt to ask the clarifying question as a single sentence with the options inside it. The check stays as it is: loosening it after seeing the result would just move the goalposts.
+   - What we changed: the prompt now asks for the clarifying question as a single sentence with one question mark and the options inside it ("Would you like North Indian, pizza or momos?"). The check stays as it is: loosening it after seeing the result would just move the goalposts.
+
+### Run 2 (after fixes)
+
+<!-- To fill in after the quota resets: python -m scripts.eval_intents --pace 6 (all 40 intents, fresh run file).
+     Paste the summary table and the per-check table here, link the summary file, and say for failures 3-5 whether the fix held. -->
+
+Not run yet: the Gemini free-tier quota was used up by Run 1.
 
 **Cost:** every run used Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`) on the Gemini API free tier, so the actual spend was $0. The cost figures show what the same run would cost on the paid tier, at $0.30 per 1M input tokens and $2.50 per 1M output tokens (thinking tokens included), using the token counts the API reported.

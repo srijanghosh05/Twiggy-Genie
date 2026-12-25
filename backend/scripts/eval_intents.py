@@ -20,7 +20,8 @@ Model calls are paced (default 5 s per estimated call, about 12/min, under the
 Gemini free tier's 15/min). A turn that ends with MODEL_UNAVAILABLE is resent once
 after a back-off and counted as an outage. Results are appended to
 eval/results/run-<ts>.jsonl after every intent; the summary goes to
-eval/results/summary-<ts>.md.
+eval/results/summary-<ts>.md. The throwaway backend's log is kept as
+eval/results/server-<ts>.log (gitignored), so an AGENT_ERROR can be diagnosed.
 """
 import argparse
 import json
@@ -84,8 +85,9 @@ def free_port() -> int:
 
 
 @contextmanager
-def managed_backend():
-    """uvicorn on a free port with a fresh, seeded SQLite database in a temp folder."""
+def managed_backend(log_path: Path):
+    """uvicorn on a free port with a fresh, seeded SQLite database in a temp folder.
+    The server log goes to log_path and is kept; the temp folder (database) is removed."""
     tmp = Path(tempfile.mkdtemp(prefix="twiggy-eval-"))
     env = os.environ.copy()
     env["DATABASE_URL"] = f"sqlite:///{(tmp / 'eval.db').as_posix()}"
@@ -93,7 +95,8 @@ def managed_backend():
     subprocess.run([sys.executable, "-m", "app.seed"], cwd=BACKEND, env=env, check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     port = free_port()
-    log = open(tmp / "server.log", "w", encoding="utf-8")
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log = open(log_path, "w", encoding="utf-8")
     proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
                              "--port", str(port)], cwd=BACKEND, env=env, stdout=log, stderr=subprocess.STDOUT)
     url = f"http://127.0.0.1:{port}"
@@ -101,16 +104,16 @@ def managed_backend():
         deadline = time.monotonic() + 40
         while True:
             if proc.poll() is not None:
-                raise SystemExit(f"The eval backend exited early (code {proc.returncode}); see {tmp / 'server.log'}")
+                raise SystemExit(f"The eval backend exited early (code {proc.returncode}); see {log_path}")
             try:
                 if httpx.get(f"{url}/health", timeout=2).status_code == 200:
                     break
             except httpx.HTTPError:
                 pass
             if time.monotonic() > deadline:
-                raise SystemExit(f"The eval backend didn't start in 40 s; see {tmp / 'server.log'}")
+                raise SystemExit(f"The eval backend didn't start in 40 s; see {log_path}")
             time.sleep(0.5)
-        print(style.dim(f"Eval backend up on {url} (pid {proc.pid})"), flush=True)
+        print(style.dim(f"Eval backend up on {url} (pid {proc.pid}); log: {log_path}"), flush=True)
         yield url
     finally:
         proc.terminate()
@@ -339,7 +342,8 @@ def main(argv=None) -> int:
     else:
         run_file = RESULTS / f"run-{started}.jsonl"
 
-    backend = existing_backend(args.base_url) if args.base_url else managed_backend()
+    backend = (existing_backend(args.base_url) if args.base_url
+               else managed_backend(RESULTS / f"server-{started}.log"))
     pacer = Pacer(args.pace)
     with backend as url:
         for n, intent in enumerate(chosen, 1):

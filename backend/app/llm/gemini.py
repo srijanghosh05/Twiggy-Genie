@@ -7,14 +7,18 @@
 - Token usage is returned with every reply so the M6 eval can report cost.
   Thinking tokens are billed as output, so output_tokens includes them.
 - The API key is never logged, printed or put in an error message.
-- Transient API errors (429, 500, 503) are retried with backoff, but only before any
-  text has been streamed; a failed attempt's tokens are discarded, never added up.
+- Transient errors are retried with backoff, but only before any text has been
+  streamed: API statuses 429, 500, 502, 503, 504, and network failures (connect
+  errors, timeouts, dropped connections; httpx or httpx2, whichever the SDK uses).
+  A failed attempt's tokens are discarded, never added up. Still failing, or failing
+  after text was shown -> LLMUnavailable (the agent reports MODEL_UNAVAILABLE).
 """
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import anyio
+import httpx
 from google import genai
 from google.genai import errors, types
 
@@ -31,16 +35,36 @@ class LLMUnavailable(RuntimeError):
     """The model API kept failing with a transient error (overloaded, rate limited)."""
 
 
-RETRY_STATUSES = frozenset({429, 500, 503})
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 RETRY_DELAYS = (1.0, 2.0)   # seconds before the 2nd and 3rd try: 3 tries in total
 
 
+def _network_errors() -> tuple[type[Exception], ...]:
+    """Transport-level failures (ConnectError, timeouts, RemoteProtocolError, ...) of
+    both HTTP stacks google-genai can use."""
+    found: list[type[Exception]] = [httpx.TransportError]
+    try:
+        import httpx2
+        found.append(httpx2.TransportError)
+    except ImportError:
+        pass
+    return tuple(found)
+
+
+NETWORK_ERRORS = _network_errors()
+RETRYABLE = (errors.APIError, *NETWORK_ERRORS)
+
+
 def _transient(e: Exception) -> bool:
-    return isinstance(e, errors.APIError) and e.code in RETRY_STATUSES
+    if isinstance(e, errors.APIError):
+        return e.code in RETRY_STATUSES
+    return isinstance(e, NETWORK_ERRORS)
 
 
-def _unavailable(e: errors.APIError) -> LLMUnavailable:
-    return LLMUnavailable(f"Model API unavailable ({e.code} {e.status or ''})".strip())
+def _unavailable(e: Exception) -> LLMUnavailable:
+    if isinstance(e, errors.APIError):
+        return LLMUnavailable(f"Model API unavailable ({e.code} {e.status or ''})".strip())
+    return LLMUnavailable(f"Model API unreachable ({type(e).__name__})")
 
 
 @dataclass
@@ -152,7 +176,7 @@ async def generate(
             response = await client.aio.models.generate_content(
                 model=model, contents=contents, config=_config(tools, system))
             return parse_response(response)
-        except errors.APIError as e:
+        except RETRYABLE as e:
             if not _transient(e):
                 raise
             if attempt == len(RETRY_DELAYS):
@@ -189,7 +213,7 @@ async def stream(
                 if chunk.usage_metadata is not None:
                     usage = _usage(chunk.usage_metadata)  # cumulative; the last chunk has the totals
             break
-        except errors.APIError as e:
+        except RETRYABLE as e:
             if not _transient(e):
                 raise
             if text or attempt == len(RETRY_DELAYS):

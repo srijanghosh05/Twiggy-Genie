@@ -167,6 +167,14 @@ def search_restaurants(
     return out[: max(1, min(limit, MAX_LIMIT))]
 
 
+def available_cuisines(db: Session, user: User, *, city: str | None = None) -> list[str]:
+    """Cuisines of the open restaurants in the city (default: the user's) that have at
+    least one dish this user can eat. Returned with an empty search so the agent can
+    say what is available instead of guessing dish names."""
+    found = search_restaurants(db, user, city=city, limit=MAX_LIMIT)
+    return sorted({r["cuisine"] for r in found})
+
+
 def get_menu(db: Session, user: User, restaurant_id: str) -> dict:
     """Every dish with its own eta_minutes and safety for this user. The restaurant's
     eta_minutes is its fastest safe dish (fastest overall if none are safe), the

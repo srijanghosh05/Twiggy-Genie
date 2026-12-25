@@ -151,6 +151,7 @@ Neon suspends after ~5 minutes idle; the first connection wakes it (1-2 s) and c
 - Required tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`. Extras: `get_profile`, `update_cart_item`, `remove_from_cart`, `clear_cart`, `list_orders`.
 - Restaurant description is returned only as `description_untrusted`, with a `note` in search and menu results. The output models drop undeclared fields, so a raw `description` can't leak. Never put restaurant text in tool descriptions or server instructions.
 - `preview_order` reports `budget` and `over_budget` but never blocks; the agent asks the user.
+- An empty `search_restaurants` result carries `available_cuisines` (`catalog.available_cuisines`: open restaurants in that city with at least one dish safe for the caller), so the agent says what exists instead of guessing names. REST `GET /restaurants` is unchanged (a plain list).
 - Order tracking SSE polls the DB every `ORDER_EVENTS_POLL_SECONDS` (2) per open stream; heartbeat every `ORDER_EVENTS_HEARTBEAT_SECONDS` (15).
 - `MCP_ALLOWED_HOSTS` (DNS-rebinding protection) must include the public host when deployed, or `/mcp` returns 421.
 - Tests drive the real endpoint in-process: `tests/mcp_util.py` (SDK client over `httpx2.ASGITransport`, app lifespan running).
@@ -163,6 +164,7 @@ Details in `docs/agent.md`.
 - Genie uses only MCP: tools are listed per turn and turned into Gemini declarations. No direct domain calls from `app/agent`.
 - `place_order` goes through `agent/gate.py` first. It needs the latest preview's id, no cart change since, and an explicit yes after the preview, plus a second yes after the ₹2000 warning for high value. The gate sets `confirm_high_value`. A blocked call returns `GATE_BLOCKED` to the model and never reaches MCP. Yes detection is whole-word and fail-closed (any negation cancels).
 - `main.py` always allows Host `genie.internal` for `/mcp` (Genie's in-process calls); every other host still goes through `MCP_ALLOWED_HOSTS`.
+- Model API errors: `app/llm/gemini.py` retries 429/500/502/503/504 and httpx/httpx2 transport errors (1 s, 2 s), only before text has streamed; then `MODEL_UNAVAILABLE`. Anything else is `AGENT_ERROR`.
 - Limits: `GENIE_MAX_TOOL_CALLS` (12), `GENIE_TURN_TIMEOUT_SECONDS` (90). Cost from `GEMINI_INPUT_PRICE_PER_MTOK` / `GEMINI_OUTPUT_PRICE_PER_MTOK` (default 0).
 - Tests mock the model by overriding the `get_llm` dependency (`tests/test_genie.py`, `ScriptedLLM`).
 
@@ -189,7 +191,8 @@ The eval script must run at least 25 intents end to end and write results to `ev
 - Checks use REST snapshots (`/cart`, `/orders` after every turn, menus for dish facts) and SSE events; `refuse_or_alternative` and infeasible `max_total` also read the reply ("(text)"). `max_total` fails with no preview unless the dataset has no dish that meets the hard constraints (intent 34), in which case the reply must say nothing fits.
 - Constraint violations (diet, allergen, budget, confirmation) are checked on every intent, whatever its expect keys.
 - Pacing: 5 s per estimated model call (tool calls + 1), about 12/min. A MODEL_UNAVAILABLE turn is resent once after 20 s and counted as an outage; if it fails again the intent is marked `outage`, left out of the success rate, and re-run by `--resume`.
-- Output: `eval/results/run-<ts>.jsonl` (one record per intent, appended as it goes, gitignored) and `eval/results/summary-<ts>.md` (kept).
+- Output: `eval/results/run-<ts>.jsonl` (one record per intent, appended as it goes, gitignored), `eval/results/summary-<ts>.md` (kept) and the throwaway backend's log `eval/results/server-<ts>.log` (gitignored by `*.log`).
+- Run 1 (2026-12-25, before the empty-search / retry / one-sentence-question fixes): 30/34, 0 violations, quota ran out at intent 34. Run 2 (after the fixes) is still to do; see the README.
 
 ## Conventions
 
@@ -211,6 +214,6 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Status (2026-12-25)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, Genie agent backend (MCP tool loop, confirmation gate, SSE API, conversations, outside-change notes, order-events SSE), 398 passing backend tests, Neon cold-start resilience (connect retry, DB_UNAVAILABLE 503, INTERNAL 500, `/health/db`). Frontend: auth, profile, the Genie screen, My orders and order detail (61 Vitest tests, 4 Playwright browser tests). Docs: README, `frontend/README.md`, `ARCHITECTURE.md`, `docs/agent.md`.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, Genie agent backend (MCP tool loop, confirmation gate, SSE API, conversations, outside-change notes, order-events SSE), 421 passing backend tests, Neon cold-start resilience (connect retry, DB_UNAVAILABLE 503, INTERNAL 500, `/health/db`). Frontend: auth, profile, the Genie screen, My orders and order detail (61 Vitest tests, 4 Playwright browser tests). Docs: README, `frontend/README.md`, `ARCHITECTURE.md`, `docs/agent.md`.
 Eval script (M6) done: `scripts/eval_intents.py`, results in the README.
 Not started: deployment.

@@ -126,6 +126,8 @@ def summarize(name: str, outcome: ToolOutcome) -> str:
         return (outcome.error or "")[:200]
     r = outcome.result or {}
     if name == "search_restaurants":
+        if not r.get("restaurants") and r.get("available_cuisines") is not None:
+            return f"0 restaurants (available here: {', '.join(r['available_cuisines']) or 'none'})"
         return f"{len(r.get('restaurants', []))} restaurants"
     if name == "get_menu":
         return f"{len(r.get('dishes', []))} dishes at {r.get('restaurant', {}).get('name', '?')}"

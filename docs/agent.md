@@ -59,7 +59,7 @@ Another user's conversation returns 404 `NOT_FOUND`, and that check runs before 
 
    When either is hit, the user gets a plain-language message plus an `error` event. Any function calls left unanswered get synthetic error results, so the stored history stays valid for the next turn.
 
-**Model API errors:** `app/llm/gemini.py` retries 429, 500 and 503 up to 3 tries, waiting 1 s and then 2 s, but only before any text has streamed. A failed attempt's parts and tokens are discarded, so retries never double-count tokens or cost. If the model is still failing, or fails after text was shown, the turn ends with `MODEL_UNAVAILABLE` and a friendly "the AI model is busy" message, which is also saved to the history. Other API errors end with `AGENT_ERROR`, with details in the server log.
+**Model API errors:** `app/llm/gemini.py` retries HTTP 429, 500, 502, 503 and 504, and network failures (connect errors, timeouts, dropped connections, from httpx or httpx2), up to 3 tries, waiting 1 s and then 2 s, but only before any text has streamed. A failed attempt's parts and tokens are discarded, so retries never double-count tokens or cost. If the model is still failing, or fails after text was shown, the turn ends with `MODEL_UNAVAILABLE` and a friendly "the AI model is busy" message, which is also saved to the history. Other errors (for example a 400 or 404) end with `AGENT_ERROR`, with details in the server log.
 
 Tool errors such as `ALLERGEN: ...` are passed back to the model as function responses `{error, code}`, so it can explain them and offer alternatives.
 
@@ -103,7 +103,8 @@ The prompt (`agent/prompt.py`) tells the model:
 
 - **Act** when the request has a concrete hook (a dish, cuisine, spice level, price, time or reorder): search, add, preview, then "Shall I place it?".
 - **After a preview, one line.** The web app shows the `preview` event as a card (every item, qty, price, total and ETA; the terminal client prints it as a `PREVIEW:` line), so the model doesn't repeat the items as a list. It replies with one line (restaurant, total, ETA), plus the over-budget or above-₹2000 sentence when it applies, and "Shall I place it?". The smoke run (`--only a,d`) still passes 24/24 with this.
-- **Ask** exactly one short question with 2–3 options when it has none ("I'm hungry"), and change nothing.
+- **Ask** exactly one short question when it has none ("I'm hungry"): a single sentence with one question mark and 2–3 options inside it, and change nothing. If the user then picks an option or says "anything is fine", Genie goes with the pick or the first option it offered.
+- **Empty searches.** An empty `search_restaurants` result includes `available_cuisines`, the cuisines the city has for this user (open, with at least one safe dish). After two empty searches Genie stops guessing names and says what is available (eval intent 20 used to guess 12 dessert names until it hit the tool limit).
 - Use `get_profile` for defaults (city, diet, allergens, budget). Message constraints may only make them stricter.
 - **Budget is checked in code, not by the model's arithmetic.** The model passes the budget to `search_restaurants` as `max_total` with `qty`, and a dish matches only if price × qty + delivery fee ≤ max_total. There are two kinds of budget:
   - **A budget stated in the message is a hard limit** ("under 300", "₹500 max"). The model never previews above it; if nothing fits, it says so and shows the closest options. Every `max_total` check in the organiser's `intents.json` comes from a budget stated this way.

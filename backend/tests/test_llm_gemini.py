@@ -174,7 +174,8 @@ from google.genai import errors as genai_errors  # noqa: E402
 
 
 def api_error(code: int) -> genai_errors.APIError:
-    status = {429: "RESOURCE_EXHAUSTED", 500: "INTERNAL", 503: "UNAVAILABLE", 400: "INVALID_ARGUMENT"}[code]
+    status = {429: "RESOURCE_EXHAUSTED", 500: "INTERNAL", 502: "BAD_GATEWAY", 503: "UNAVAILABLE",
+              504: "DEADLINE_EXCEEDED", 400: "INVALID_ARGUMENT", 404: "NOT_FOUND"}[code]
     cls = genai_errors.ServerError if code >= 500 else genai_errors.ClientError
     return cls(code, {"error": {"code": code, "message": "x", "status": status}})
 
@@ -226,7 +227,7 @@ def call_part(name):
     return types.Part(function_call=types.FunctionCall(name=name, args={}))
 
 
-@pytest.mark.parametrize("code", [429, 500, 503])
+@pytest.mark.parametrize("code", [429, 500, 502, 503, 504])
 async def test_stream_retries_transient_errors_with_backoff(configured, no_backoff, code):
     ok = [response([types.Part(text="Hi")], prompt=10, visible=2, total=12)]
     models = FlakyModels(api_error(code), api_error(code), ok)
@@ -277,3 +278,75 @@ async def test_generate_retries_too(configured, no_backoff):
     assert reply.text == "Hi" and reply.usage.input_tokens == 3 and models.calls == 2
     with pytest.raises(gemini.LLMUnavailable):
         await gemini.generate("hi", client=FakeClient(FlakyModels(*[api_error(500)] * 3)))
+
+
+# ---------- network errors (connect failures, timeouts, dropped connections) ----------
+
+import httpx  # noqa: E402
+import httpx2  # noqa: E402
+
+REQ = httpx.Request("POST", "https://generativelanguage.example/v1")
+NETWORK_ERRORS = [
+    httpx.ConnectError("connection refused", request=REQ),
+    httpx.ReadTimeout("timed out", request=REQ),
+    httpx.RemoteProtocolError("peer closed connection", request=REQ),
+    httpx2.ConnectError("connection refused"),
+    httpx2.ReadTimeout("timed out"),
+]
+
+
+@pytest.mark.parametrize("err", NETWORK_ERRORS, ids=lambda e: f"{type(e).__module__}.{type(e).__name__}")
+async def test_stream_retries_network_errors(configured, no_backoff, err):
+    ok = [response([types.Part(text="Hi")], prompt=5, visible=1, total=6)]
+    models = FlakyModels(err, ok)
+    out = await collect(gemini.stream("hi", client=FakeClient(models)))
+    assert out[-1].text == "Hi" and models.calls == 2 and no_backoff == [1.0]
+
+
+async def test_network_error_mid_stream_before_text_is_retried(configured, no_backoff):
+    first = [response([call_part("view_cart")], prompt=500, visible=50, total=550), NETWORK_ERRORS[1]]
+    second = [response([types.Part(text="Hi")], prompt=10, visible=1, total=11)]
+    out = await collect(gemini.stream("hi", client=FakeClient(FlakyModels(first, second))))
+    assert out[-1].text == "Hi" and out[-1].usage.input_tokens == 10   # failed attempt not counted
+
+
+async def test_network_error_after_text_is_not_retried(configured, no_backoff):
+    models = FlakyModels([response([types.Part(text="Hel")]), NETWORK_ERRORS[2]],
+                         [response([types.Part(text="never")])])
+    got = []
+    with pytest.raises(gemini.LLMUnavailable, match="unreachable"):
+        async for x in gemini.stream("hi", client=FakeClient(models)):
+            got.append(x)
+    assert got == ["Hel"] and models.calls == 1 and no_backoff == []
+
+
+async def test_gives_up_after_three_network_errors(configured, no_backoff):
+    models = FlakyModels(*NETWORK_ERRORS[:3], [])
+    with pytest.raises(gemini.LLMUnavailable, match=r"unreachable \(RemoteProtocolError\)"):
+        await collect(gemini.stream("hi", client=FakeClient(models)))
+    assert models.calls == 3 and no_backoff == [1.0, 2.0]
+
+
+async def test_generate_retries_network_errors_and_502_504(configured, no_backoff):
+    ok = response([types.Part(text="Hi")], prompt=3, visible=1, total=4)
+    models = FlakyModels(NETWORK_ERRORS[0], api_error(504), ok)
+    assert (await gemini.generate("hi", client=FakeClient(models))).text == "Hi"
+    assert models.calls == 3
+    with pytest.raises(gemini.LLMUnavailable, match="502"):
+        await gemini.generate("hi", client=FakeClient(FlakyModels(*[api_error(502)] * 3)))
+
+
+@pytest.mark.parametrize("err", [api_error(404), ValueError("bad response"), httpx.InvalidURL("bad url")],
+                         ids=["404", "ValueError", "InvalidURL"])
+async def test_non_transient_errors_are_not_retried(configured, no_backoff, err):
+    models = FlakyModels(err, [])
+    with pytest.raises(type(err)):
+        await collect(gemini.stream("hi", client=FakeClient(models)))
+    assert models.calls == 1 and no_backoff == []
+
+
+async def test_unreachable_message_never_contains_the_key(configured, no_backoff):
+    models = FlakyModels(*[httpx.ConnectError(f"refused key={FAKE_KEY}", request=REQ)] * 3)
+    with pytest.raises(gemini.LLMUnavailable) as e:
+        await collect(gemini.stream("hi", client=FakeClient(models)))
+    assert FAKE_KEY not in str(e.value)

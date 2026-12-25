@@ -105,7 +105,7 @@ POST /api/genie/conversations/{id}/messages {text}  ->  text/event-stream
 4. For each function call: `place_order` goes through the gate; everything else goes to MCP. Emit `tool_call` and `tool_result`, plus `preview`, `order_placed` and `cart` events for the UI.
 5. Repeat until the model answers in plain text, then send `done` (tool calls, latency, tokens, cost).
 
-**Limits**: 12 tool calls and 90 s per turn. Each ends the turn cleanly with a notice (`TOOL_LIMIT`, `TIMEOUT`); Gemini 429, 500 and 503 errors are retried twice (after 1 s and 2 s) before any text has streamed, then reported as `MODEL_UNAVAILABLE`.
+**Limits**: 12 tool calls and 90 s per turn. Each ends the turn cleanly with a notice (`TOOL_LIMIT`, `TIMEOUT`); Gemini 429, 500, 502, 503 and 504 errors and network failures are retried twice (after 1 s and 2 s) before any text has streamed, then reported as `MODEL_UNAVAILABLE`.
 
 **History is always valid.** Every function call gets a stored result before the history is replayed. If the user presses Stop or closes the tab mid-turn, the loop stores `STOPPED` results for unfinished calls (in a shielded scope), so the next message works normally.
 

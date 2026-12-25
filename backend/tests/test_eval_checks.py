@@ -436,3 +436,36 @@ def test_summary_markdown_has_required_sections():
                    "Model outages", "Success per check", "Per intent", "duplicates", "Spice House 7",
                    "paneer biryani", "Infeasible in dataset", "intent 34", "intent 20 has 2", "25 min"):
         assert needle in md, needle
+
+
+def test_managed_backend_keeps_the_server_log_and_removes_the_database(tmp_path, monkeypatch):
+    """No real processes (and so no .env read): seed, uvicorn and /health are faked."""
+    started = {}
+
+    class FakeProc:
+        pid, returncode = 4242, None
+
+        def __init__(self, cmd, cwd, env, stdout, stderr):
+            started.update(cmd=cmd, db=env["DATABASE_URL"])
+            stdout.write("INFO: Started server process\nERROR: Genie turn failed\n")
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            started["terminated"] = True
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(ei.subprocess, "run", lambda *a, **k: None)
+    monkeypatch.setattr(ei.subprocess, "Popen", FakeProc)
+    monkeypatch.setattr(ei.httpx, "get", lambda *a, **k: type("R", (), {"status_code": 200})())
+    log = tmp_path / "results" / "server-x.log"
+    with ei.managed_backend(log) as url:
+        assert url.startswith("http://127.0.0.1:")
+        db_dir = ei.Path(started["db"].removeprefix("sqlite:///")).parent
+        assert db_dir.exists()
+    assert started["terminated"]
+    assert not db_dir.exists()                      # throwaway database removed
+    assert "Genie turn failed" in log.read_text(encoding="utf-8")   # log kept
