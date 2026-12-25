@@ -13,7 +13,7 @@ It is graded by automated tests and an intent-based eval, so correctness and saf
 - **Auth:** JWT (pyjwt) + bcrypt password hashes
 - **MCP:** `mcp` 2.x `MCPServer` (FastMCP was renamed in mcp 2), Streamable HTTP, stateless, JSON responses, mounted on the FastAPI app at exactly `/mcp`
 - **LLM (Genie agent):** Google Gemini API via the official `google-genai` SDK (`app/llm/gemini.py`); model set by `GEMINI_MODEL` (no default, never hard-coded), key in `GEMINI_API`
-- **Frontend (not created yet):** React + Vite in `frontend/`, dev server on `http://localhost:5173`
+- **Frontend (in progress):** React 19 + Vite + TypeScript + Tailwind v4 in `frontend/`, dev server on `http://localhost:5173` (proxies `/api`, `/auth`, `/restaurants`, `/cart`, `/orders`, `/health` to :8000; production uses `VITE_API_URL`). JWT in localStorage, logout on any 401. Tests: Vitest + React Testing Library (`npm test`). Done: login, signup, profile page (`PATCH /auth/me`).
 - **Hosting:** AWS EC2 (small instance, about $22 of credit, so keep it cheap)
 
 ## Layout
@@ -62,7 +62,7 @@ backend/
     genie_smoke.py   # python -m scripts.genie_smoke [--only a,d]: 6 scenarios, REST-checked; transcripts in scripts/out/ (gitignored)
   data/              # restaurants.json (120), dishes.json (3000), intents.json (40). Identical to ../dataset/twiggy_genie_v1/
   tests/
-frontend/            # React + Vite (to be built)
+frontend/src/        # lib/ (api client, types, profile helpers), auth/, components/{ui,profile}/, pages/, test/
 eval/results/        # eval run output (*.jsonl is gitignored)
 ```
 

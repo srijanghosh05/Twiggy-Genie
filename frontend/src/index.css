@@ -1,0 +1,82 @@
+@import '@fontsource-variable/inter';
+@import 'tailwindcss';
+
+/* Design tokens: near-black base, slightly lighter glassy cards, one saffron→coral accent. */
+@theme {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+
+  --color-ink-950: #08080b;
+  --color-ink-900: #0e0e13;
+  --color-ink-850: #14141b;
+  --color-ink-800: #1b1b24;
+  --color-ink-700: #272733;
+  --color-ink-600: #3a3a48;
+  --color-ink-400: #8b8b9c;
+  --color-ink-300: #b4b4c2;
+  --color-ink-100: #ececf2;
+
+  --color-saffron: #ff9f1c;
+  --color-coral: #ff5e62;
+  --color-mint: #34d399;
+  --color-amber: #fbbf24;
+  --color-rose: #fb7185;
+
+  --animate-caret: caret 1s steps(1) infinite;
+  --animate-rise: rise 180ms ease-out;
+
+  @keyframes caret {
+    50% { opacity: 0; }
+  }
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+@layer base {
+  html {
+    background: var(--color-ink-950);
+    color: var(--color-ink-100);
+    -webkit-font-smoothing: antialiased;
+  }
+  body {
+    min-height: 100dvh;
+    background:
+      radial-gradient(1200px 600px at 10% -10%, rgb(255 159 28 / 0.07), transparent 60%),
+      radial-gradient(900px 500px at 110% 10%, rgb(255 94 98 / 0.06), transparent 60%),
+      var(--color-ink-950);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-saffron);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+  ::selection {
+    background: rgb(255 159 28 / 0.35);
+  }
+}
+
+@utility accent-gradient {
+  background-image: linear-gradient(135deg, var(--color-saffron), var(--color-coral));
+}
+@utility accent-text {
+  background-image: linear-gradient(135deg, var(--color-saffron), var(--color-coral));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+@utility glass {
+  background: rgb(27 27 36 / 0.6);
+  border: 1px solid rgb(255 255 255 / 0.07);
+  backdrop-filter: blur(14px);
+}
+
+/* Respect reduced motion everywhere: animations and transitions become instant. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

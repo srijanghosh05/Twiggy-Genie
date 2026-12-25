@@ -379,15 +379,18 @@ def test_tool_call_cap(genie):
     assert of(ev, "error") == []
 
 
+# Timeout tests: the stalled part never finishes, so the only timing is the deadline
+# itself; 3 s leaves a wide margin for the fast parts (housekeeping reads, scripted model).
+
 def test_turn_timeout(genie):
-    client, llm = genie(GENIE_TURN_TIMEOUT_SECONDS="1")
+    client, llm = genie(GENIE_TURN_TIMEOUT_SECONDS="3")
     u = make_user(client)
     cid = new_conv(client, u)
 
     def slow_llm(contents, tools=None, system=None):
         async def gen():
-            await anyio.sleep(3)
-            yield say("too late")
+            await anyio.sleep_forever()
+            yield say("never")
         return gen()
     client.app.dependency_overrides[get_llm] = lambda: slow_llm
     ev = send(client, u, cid, "hello")
@@ -440,14 +443,14 @@ def test_unexpected_failure_ends_the_stream_cleanly(genie):
 
 def test_timeout_during_tools_keeps_history_valid(genie, monkeypatch):
     from app.agent.mcp_link import McpLink
-    client, llm = genie(GENIE_TURN_TIMEOUT_SECONDS="1")
+    client, llm = genie(GENIE_TURN_TIMEOUT_SECONDS="3")
     u = make_user(client)
     cid = new_conv(client, u)
     real_call = McpLink.call
 
     async def stalled(self, name, args):
         if name == "list_orders":   # a model tool call; the loop's housekeeping never uses it
-            await anyio.sleep(5)
+            await anyio.sleep_forever()
         return await real_call(self, name, args)
     monkeypatch.setattr(McpLink, "call", stalled)
     llm.script(LLMReply(function_calls=[FunctionCall("list_orders", {}, "a"), FunctionCall("list_orders", {}, "b")]))
