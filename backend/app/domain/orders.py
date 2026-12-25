@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.config import get_settings
 from app.domain.cart import load_cart, price_cart
@@ -152,7 +152,8 @@ def order_status(o: Order, now: datetime | None = None) -> tuple[str, list[dict]
 def order_out(o: Order, now: datetime | None = None) -> dict:
     status, timeline = order_status(o, now)
     return {
-        "id": o.id, "restaurant_id": o.restaurant_id, "items": o.items,
+        "id": o.id, "restaurant_id": o.restaurant_id,
+        "restaurant_name": o.restaurant.name if o.restaurant else "", "items": o.items,
         "subtotal": o.subtotal, "delivery_fee": o.delivery_fee, "total": o.total,
         "address": o.address, "eta_minutes": o.eta_minutes,
         "placed_at": as_utc(o.placed_at).isoformat(),
@@ -170,9 +171,19 @@ def _own_order(db: Session, user: User, order_id: str) -> Order:
 
 def list_orders(db: Session, user: User, *, now: datetime | None = None) -> list[dict]:
     orders = db.scalars(
-        select(Order).where(Order.user_id == user.id).order_by(Order.placed_at.desc(), Order.id.desc())
+        select(Order).where(Order.user_id == user.id).options(selectinload(Order.restaurant))
+        .order_by(Order.placed_at.desc(), Order.id.desc())
     ).all()
     return [order_out(o, now) for o in orders]
+
+
+TERMINAL = ("DELIVERED", CANCELLED)
+
+
+def order_tracking(db: Session, user: User, order_id: str, *, now: datetime | None = None) -> dict:
+    """What GET /orders/{id}/events pushes: {status, timeline, eta_minutes}."""
+    o = order_out(_own_order(db, user, order_id), now)
+    return {"status": o["status"], "timeline": o["timeline"], "eta_minutes": o["eta_minutes"]}
 
 
 def get_order(db: Session, user: User, order_id: str, *, now: datetime | None = None) -> dict:

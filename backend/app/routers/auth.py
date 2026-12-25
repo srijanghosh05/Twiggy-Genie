@@ -27,6 +27,26 @@ def _clean_email(v: str) -> str:
     return v
 
 
+def _check_city(v: str) -> str:
+    return canonical_city(v)  # raises ValueError for unsupported cities
+
+
+def _check_diet(v: str) -> str:
+    v = normalize_diet(v)  # "non-veg" / "Non Veg" -> "nonveg"
+    if v not in DIETS:
+        raise ValueError(f"diet must be one of {', '.join(DIETS)}")
+    return v
+
+
+def _check_allergens(v: list[str]) -> list[str]:
+    # Reject unknown names: storing one the guardrail can't match would fail open.
+    out = sorted({normalize_allergen(a) for a in v})
+    unknown = [a for a in out if a not in ALLERGENS]
+    if unknown:
+        raise ValueError(f"unknown allergen(s) {unknown}; known: {', '.join(ALLERGENS)}")
+    return out
+
+
 class SignupIn(BaseModel):
     email: str
     password: str = Field(min_length=8)
@@ -48,32 +68,39 @@ class SignupIn(BaseModel):
             raise ValueError(f"password must be at most {BCRYPT_MAX_BYTES} bytes")
         return v
 
-    @field_validator("city")
-    @classmethod
-    def _city(cls, v: str) -> str:
-        return canonical_city(v)  # raises ValueError for unsupported cities
-
-    @field_validator("diet")
-    @classmethod
-    def _diet(cls, v: str) -> str:
-        v = normalize_diet(v)  # "non-veg" / "Non Veg" -> "nonveg"
-        if v not in DIETS:
-            raise ValueError(f"diet must be one of {', '.join(DIETS)}")
-        return v
-
-    @field_validator("allergens")
-    @classmethod
-    def _allergens(cls, v: list[str]) -> list[str]:
-        # Reject unknown names: storing one the guardrail can't match would fail open.
-        out = sorted({normalize_allergen(a) for a in v})
-        unknown = [a for a in out if a not in ALLERGENS]
-        if unknown:
-            raise ValueError(f"unknown allergen(s) {unknown}; known: {', '.join(ALLERGENS)}")
-        return out
+    _city = field_validator("city")(_check_city)
+    _diet = field_validator("diet")(_check_diet)
+    _allergens = field_validator("allergens")(_check_allergens)
 
     @model_validator(mode="after")
     def _coords(self) -> "SignupIn":
         if (self.lat is None) != (self.lng is None):
+            raise ValueError("give both lat and lng, or neither")
+        return self
+
+
+class ProfileUpdateIn(BaseModel):
+    """PATCH /auth/me: every field optional, same rules as signup. Email and password
+    can't be changed here. Defaults are never validated, so only sent fields are."""
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(default=None, min_length=1, max_length=120)
+    address: str = Field(default=None, max_length=255)
+    city: str = None
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    diet: str = None
+    allergens: list[str] = None
+    default_budget: int = Field(default=None, gt=0)
+
+    _city = field_validator("city")(_check_city)
+    _diet = field_validator("diet")(_check_diet)
+    _allergens = field_validator("allergens")(_check_allergens)
+
+    @model_validator(mode="after")
+    def _coords(self) -> "ProfileUpdateIn":
+        sent = self.model_fields_set
+        if ("lat" in sent) != ("lng" in sent) or (self.lat is None) != (self.lng is None):
             raise ValueError("give both lat and lng, or neither")
         return self
 
@@ -121,3 +148,9 @@ def login(body: LoginIn, db: Session = Depends(get_db)) -> TokenOut:
 @router.get("/me", response_model=UserOut)
 def me(user: User = Depends(get_current_user)) -> User:
     return user
+
+
+@router.patch("/me", response_model=UserOut)
+def update_me(body: ProfileUpdateIn, user: User = Depends(get_current_user),
+              db: Session = Depends(get_db)) -> User:
+    return auth.update_profile(db, user, **body.model_dump(exclude_unset=True))

@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     # Genie agent loop
     genie_max_tool_calls: int = 12            # per user turn
     genie_turn_timeout_seconds: int = 90      # whole turn, all model and tool calls
+    # GET /orders/{id}/events: each open stream polls the DB at this interval
+    order_events_poll_seconds: float = 2.0
+    order_events_heartbeat_seconds: float = 15.0
     genie_mcp_url: str = ""                   # empty: in-process /mcp; else a full URL
 
     cors_origins: str = "http://localhost:5173"

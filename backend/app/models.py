@@ -172,3 +172,5 @@ class Order(Base):
 
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    restaurant: Mapped["Restaurant"] = relationship()  # read-only convenience, no new column

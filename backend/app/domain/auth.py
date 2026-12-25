@@ -94,6 +94,26 @@ def signup(
     return user
 
 
+PROFILE_FIELDS = ("name", "address", "city", "lat", "lng", "diet", "allergens", "default_budget")
+
+
+def update_profile(db: Session, user: User, **fields) -> User:
+    """Apply already-validated profile changes. A new city without coordinates moves the
+    user to that city's centre, so ETAs never use the old city's location."""
+    unknown = set(fields) - set(PROFILE_FIELDS)
+    if unknown:
+        raise ValueError(f"not profile fields: {sorted(unknown)}")
+    if "city" in fields and fields.get("lat") is None:
+        fields["lat"], fields["lng"] = city_centre(fields["city"])
+    elif "lat" in fields and fields["lat"] is None:  # explicit null: back to the city centre
+        fields["lat"], fields["lng"] = city_centre(fields.get("city", user.city))
+    for name, value in fields.items():
+        setattr(user, name, value)
+    db.commit()
+    db.refresh(user)
+    return user
+
+
 def create_eval_user(db: Session, *, diet: str, allergens: list[str], city: str, budget: int) -> User:
     """Fresh password-less user for the organiser's automated tests (POST /api/eval/token).
     Input must already be validated: diet and allergens normalised, city canonical."""

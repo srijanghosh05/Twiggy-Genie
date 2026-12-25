@@ -126,6 +126,7 @@ class TimelineEntry(BaseModel):
 class OrderView(BaseModel):
     id: str
     restaurant_id: str
+    restaurant_name: str = ""
     items: list[CartLine]
     subtotal: int
     delivery_fee: int

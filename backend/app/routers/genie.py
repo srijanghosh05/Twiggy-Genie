@@ -6,6 +6,8 @@ POST /api/genie/conversations/{id}/messages   -> text/event-stream of typed even
 """
 import json
 
+import anyio
+
 from fastapi import APIRouter, Depends, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
@@ -48,6 +50,12 @@ def create_conversation(user: User = Depends(get_current_user), db: Session = De
     return conversations.create_conversation(db, user)
 
 
+@router.get("/conversations")
+def list_conversations(limit: int = 50, user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)) -> list[dict]:
+    return conversations.list_conversations(db, user, limit=limit)
+
+
 @router.get("/conversations/{conversation_id}")
 def get_conversation(conversation_id: str, user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)) -> dict:
@@ -65,9 +73,16 @@ async def post_message(
     user_id = user.id
 
     async def events():
-        async for event, data in run_turn(app=request.app, user_id=user_id, token=token,
-                                          conversation_id=conversation_id, text=body.text, llm=llm):
-            yield _sse(event, data)
+        turn = run_turn(app=request.app, user_id=user_id, token=token,
+                        conversation_id=conversation_id, text=body.text, llm=llm)
+        try:
+            async for event, data in turn:
+                yield _sse(event, data)
+        finally:
+            # On a client disconnect, close the turn explicitly (and shielded) so it can
+            # store results for unfinished tool calls; see run_turn.
+            with anyio.CancelScope(shield=True):
+                await turn.aclose()
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

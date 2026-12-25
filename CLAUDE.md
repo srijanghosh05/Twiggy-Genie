@@ -28,12 +28,13 @@ backend/
     main.py          # FastAPI app: CORS, /health, routers, MCP mounted last at /mcp; lifespan runs init_db + MCP session manager
     deps.py          # get_current_user (Bearer JWT -> User), current_token (raw JWT, forwarded by Genie to /mcp)
     routers/         # thin: parse request, call one domain function, return its result
-      auth.py        # POST /auth/signup, POST /auth/login (both return a JWT), GET /auth/me
+      auth.py        # POST /auth/signup, POST /auth/login (both return a JWT), GET /auth/me, PATCH /auth/me (signup's rules)
       eval.py        # POST /api/eval/token (organiser's contract): fresh eval user -> {"token"}
       restaurants.py # GET /restaurants (filters below), GET /restaurants/{id}/menu
       cart.py        # GET/DELETE /cart, POST /cart/items, PATCH/DELETE /cart/items/{dish_id}
-      orders.py      # POST /orders/preview, POST /orders, GET /orders, GET /orders/{id}, POST /orders/{id}/cancel
-      genie.py       # /api/genie/conversations (create, read), .../{id}/messages -> SSE; get_llm dependency
+      orders.py      # POST /orders/preview, POST /orders, GET /orders, GET /orders/{id}, POST /orders/{id}/cancel,
+                     # GET /orders/{id}/events (SSE `status` on change + `heartbeat`, closes when DELIVERED/CANCELLED)
+      genie.py       # /api/genie/conversations (list, create, read), .../{id}/messages -> SSE; get_llm dependency
     agent/           # Genie (see docs/agent.md); talks to Twiggy ONLY through our /mcp
       loop.py        # run_turn(): model <-> MCP tool loop, SSE events, tool-call cap + turn timeout, metrics
       mcp_link.py    # MCP SDK client over Streamable HTTP with the user's JWT (in-process, Host genie.internal)
@@ -45,7 +46,7 @@ backend/
       server.py      # build_mcp_server(): 13 tools, DomainError -> tool error "CODE: message"
       schemas.py     # Pydantic output models (typed output schemas); description_untrusted
     domain/          # business logic as plain functions f(db, user, ...), shared by REST and MCP
-      auth.py        # bcrypt hashing, JWT (HS256), signup / authenticate / issue_token, create_eval_user, profile_out
+      auth.py        # bcrypt hashing, JWT (HS256), signup / authenticate / issue_token, update_profile, create_eval_user, profile_out
       errors.py      # DomainError(code, message, http_status) -> {"error": {"code", "message"}} via main.py
       guards.py      # enforce_dish_rules (DIET/ALLERGEN, every reason), ensure_open (CLOSED)
       catalog.py     # search_restaurants (dish-aware filters, matching_dishes), get_menu (safe_for_me + blocked_reasons)
@@ -125,13 +126,15 @@ Domain functions raise `DomainError`; REST returns `{"error": {"code", "message"
 - Required tools: `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`. Extras: `get_profile`, `update_cart_item`, `remove_from_cart`, `clear_cart`, `list_orders`.
 - Restaurant description is returned only as `description_untrusted`, with a `note` in search and menu results. The output models drop undeclared fields, so a raw `description` can't leak. Never put restaurant text in tool descriptions or server instructions.
 - `preview_order` reports `budget` and `over_budget` but never blocks; the agent asks the user.
+- Order tracking SSE polls the DB every `ORDER_EVENTS_POLL_SECONDS` (2) per open stream; heartbeat every `ORDER_EVENTS_HEARTBEAT_SECONDS` (15).
 - `MCP_ALLOWED_HOSTS` (DNS-rebinding protection) must include the public host when deployed, or `/mcp` returns 421.
 - Tests drive the real endpoint in-process: `tests/mcp_util.py` (SDK client over `httpx2.ASGITransport`, app lifespan running).
 
 ## Genie agent (module M4)
 
 Details in `docs/agent.md`.
-- `POST /api/genie/conversations` → `{id}`, `GET /api/genie/conversations/{id}`, `POST .../{id}/messages {text}` → SSE events `text_delta`, `tool_call`, `tool_result`, `cart`, `gate_blocked`, `error`, `done` (always last: tool_calls, latency_ms, tokens, cost_usd).
+- `GET /api/genie/conversations` (list), `POST /api/genie/conversations` → `{id}`, `GET /api/genie/conversations/{id}`, `POST .../{id}/messages {text}` → SSE events `text_delta`, `tool_call`, `tool_result`, `cart`, `preview`, `order_placed`, `gate_blocked`, `error`, `done` (always last: tool_calls, latency_ms, tokens, cost_usd).
+- Outside changes: each turn the loop compares the cart and profile (read via MCP, not counted as tool calls) with its last hidden `context` snapshot and, if the user changed them in the app, attaches a note to the model's view of the turn. Stopping a turn mid-way stores `STOPPED` results so history stays valid.
 - Genie uses only MCP: tools are listed per turn and turned into Gemini declarations. No direct domain calls from `app/agent`.
 - `place_order` goes through `agent/gate.py` first. It needs the latest preview's id, no cart change since, and an explicit yes after the preview, plus a second yes after the ₹2000 warning for high value. The gate sets `confirm_high_value`. A blocked call returns `GATE_BLOCKED` to the model and never reaches MCP. Yes detection is whole-word and fail-closed (any negation cancels).
 - `main.py` always allows Host `genie.internal` for `/mcp` (Genie's in-process calls); every other host still goes through `MCP_ALLOWED_HOSTS`.

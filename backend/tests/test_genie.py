@@ -446,11 +446,11 @@ def test_timeout_during_tools_keeps_history_valid(genie, monkeypatch):
     real_call = McpLink.call
 
     async def stalled(self, name, args):
-        if name == "view_cart":
+        if name == "list_orders":   # a model tool call; the loop's housekeeping never uses it
             await anyio.sleep(5)
         return await real_call(self, name, args)
     monkeypatch.setattr(McpLink, "call", stalled)
-    llm.script(LLMReply(function_calls=[FunctionCall("view_cart", {}, "a"), FunctionCall("view_cart", {}, "b")]))
+    llm.script(LLMReply(function_calls=[FunctionCall("list_orders", {}, "a"), FunctionCall("list_orders", {}, "b")]))
     ev = send(client, u, cid, "cart?")
     assert of(ev, "error")[0]["code"] == "TIMEOUT" and of(ev, "tool_result") == []
     # every stored function call got a (synthetic) result, so the next turn replays fine
