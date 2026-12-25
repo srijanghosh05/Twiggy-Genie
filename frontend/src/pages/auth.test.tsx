@@ -11,7 +11,7 @@ describe('login', () => {
     await userEvent.type(screen.getByLabelText('Email'), 'alice@example.com')
     await userEvent.type(screen.getByLabelText('Password'), 'password-123')
     await userEvent.click(screen.getByRole('button', { name: 'Log in' }))
-    expect(await screen.findByText(/Hi Alice/)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: /, Alice$/ })).toBeInTheDocument()
     expect(calls[0].body).toEqual({ email: 'alice@example.com', password: 'password-123' })
     expect(tokenStore.get()).toBe('jwt-1')
   })
@@ -53,7 +53,7 @@ describe('signup', () => {
     await userEvent.clear(budget)
     await userEvent.type(budget, '750')
     await userEvent.click(screen.getByRole('button', { name: 'Create account' }))
-    await screen.findByText(/Hi Bob/)
+    await screen.findByRole('heading', { name: /, Bob$/ })
     expect(calls[0].body).toEqual({
       email: 'bob@example.com', password: 'password-123', name: 'Bob', city: 'Pune',
       address: '7 FC Road', diet: 'jain', allergens: ['shellfish', 'peanut'], default_budget: 750,

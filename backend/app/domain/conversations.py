@@ -3,6 +3,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.domain.errors import DomainError
+from app.domain.orders import as_utc
 from app.models import Conversation, Message, User
 
 ROLES = ("user", "model", "tool", "context")
@@ -50,8 +51,8 @@ def list_conversations(db: Session, user: User, *, limit: int = 50) -> list[dict
         title = " ".join(first_text.get(conv.id, "").split()) or "New chat"
         if len(title) > TITLE_CHARS:
             title = title[: TITLE_CHARS - 1].rstrip() + "…"
-        out.append({"id": conv.id, "title": title, "created_at": conv.created_at.isoformat(),
-                    "updated_at": (at or conv.created_at).isoformat()})
+        out.append({"id": conv.id, "title": title, "created_at": as_utc(conv.created_at).isoformat(),
+                    "updated_at": as_utc(at or conv.created_at).isoformat()})
     return out
 
 
@@ -91,8 +92,8 @@ def conversation_out(db: Session, user: User, conversation_id: str) -> dict:
     rows = db.scalars(select(Message).where(Message.conversation_id == conv.id).order_by(Message.id)).all()
     return {
         "id": conv.id,
-        "created_at": conv.created_at.isoformat(),
+        "created_at": as_utc(conv.created_at).isoformat(),
         "messages": [{"id": m.id, "role": m.role, "text": _text_of(m.role, m.content),
-                      "content": m.content, "created_at": m.created_at.isoformat()}
+                      "content": m.content, "created_at": as_utc(m.created_at).isoformat()}
                      for m in rows if m.role not in HIDDEN_ROLES],
     }

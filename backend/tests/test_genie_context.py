@@ -148,5 +148,9 @@ def test_list_conversations(genie):
     assert listed[1]["title"] == "New chat"
     assert {"id", "title", "created_at", "updated_at"} == set(listed[0])
     assert listed[0]["updated_at"] >= listed[0]["created_at"]
+    # UTC with an explicit offset (SQLite returns naive datetimes; browsers would read those as local time)
+    assert all(c["created_at"].endswith("+00:00") and c["updated_at"].endswith("+00:00") for c in listed)
+    conv = client.get(f"/api/genie/conversations/{first}", headers=h(a)).json()
+    assert conv["created_at"].endswith("+00:00") and all(m["created_at"].endswith("+00:00") for m in conv["messages"])
     assert other not in [c["id"] for c in listed]               # per-user
     assert client.get("/api/genie/conversations").status_code == 401

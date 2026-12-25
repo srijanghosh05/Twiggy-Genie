@@ -5,13 +5,15 @@ import { defineConfig } from 'vite'
 
 // Dev: the backend runs on :8000; proxying keeps the browser on one origin (no CORS).
 // Production: set VITE_API_URL to the API's origin at build time.
-const backend = 'http://localhost:8000'
+const backend = process.env.BACKEND_URL ?? 'http://localhost:8000' // override for a second stack (e2e)
 const proxied = ['/api', '/auth', '/restaurants', '/cart', '/orders', '/health']
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
+    // Playwright writes traces/screenshots under e2e/; reloading on those would kill a live turn.
+    watch: { ignored: ['**/e2e/**'] },
     proxy: Object.fromEntries(proxied.map((p) => [p, { target: backend, changeOrigin: true }])),
   },
   test: {
