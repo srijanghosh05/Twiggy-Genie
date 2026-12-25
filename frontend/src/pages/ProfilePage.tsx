@@ -1,10 +1,8 @@
-import { ArrowLeft } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
+import { PageShell } from '../components/layout/PageShell'
 import { ProfileFields } from '../components/profile/ProfileFields'
 import { Button } from '../components/ui/Button'
-import { Logo } from '../components/ui/Logo'
 import { useToast } from '../components/ui/Toast'
 import { ApiError } from '../lib/api'
 import { profileSummary } from '../lib/profile'
@@ -47,13 +45,7 @@ export function ProfilePage() {
   }
 
   return (
-    <main className="mx-auto w-full max-w-2xl px-4 py-8">
-      <div className="mb-8 flex items-center justify-between">
-        <Link to="/" className="inline-flex items-center gap-2 text-sm text-ink-300 hover:text-ink-100">
-          <ArrowLeft className="size-4" aria-hidden /> Back to Genie
-        </Link>
-        <Logo />
-      </div>
+    <PageShell>
       <div className="glass animate-rise rounded-3xl p-6 sm:p-8">
         <h1 className="text-2xl font-semibold tracking-tight">Your profile</h1>
         <p className="mt-1 text-sm text-ink-400">{profileSummary(user!)}{user!.email ? ` · ${user!.email}` : ''}</p>
@@ -65,6 +57,6 @@ export function ProfilePage() {
           </div>
         </form>
       </div>
-    </main>
+    </PageShell>
   )
 }

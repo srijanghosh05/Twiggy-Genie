@@ -13,6 +13,7 @@ own once the order is delivered or cancelled; a dropped connection is retried a 
 export function useOrderTracking(orderId: string) {
   const [order, setOrder] = useState<Order | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [notFound, setNotFound] = useState(false) // unknown id or another user's order (404)
   const [cancelling, setCancelling] = useState(false)
 
   useEffect(() => {
@@ -32,7 +33,9 @@ export function useOrderTracking(orderId: string) {
         setOrder(o)
         if (TERMINAL.includes(o.status)) return
       } catch (e) {
-        if (!ctrl.signal.aborted) setError(e instanceof ApiError ? e.message : 'Could not load the order')
+        if (ctrl.signal.aborted) return
+        setNotFound(e instanceof ApiError && e.status === 404)
+        setError(e instanceof ApiError ? e.message : 'Could not load the order')
         return
       }
       while (!finished && !ctrl.signal.aborted) {
@@ -73,5 +76,5 @@ export function useOrderTracking(orderId: string) {
     }
   }, [orderId])
 
-  return { order, error, cancel, cancelling }
+  return { order, error, notFound, cancel, cancelling }
 }

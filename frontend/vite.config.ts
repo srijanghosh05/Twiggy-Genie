@@ -6,7 +6,9 @@ import { defineConfig } from 'vite'
 // Dev: the backend runs on :8000; proxying keeps the browser on one origin (no CORS).
 // Production: set VITE_API_URL to the API's origin at build time.
 const backend = process.env.BACKEND_URL ?? 'http://localhost:8000' // override for a second stack (e2e)
-const proxied = ['/api', '/auth', '/restaurants', '/cart', '/orders', '/health']
+// Same list as API_PREFIXES in src/lib/routes.ts (routes.test.ts checks). Not imported from there:
+// importing app source into this config breaks Vitest's test collection.
+const proxied = ['/api', '/auth', '/restaurants', '/cart', '/orders', '/health', '/mcp']
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],

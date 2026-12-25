@@ -102,6 +102,7 @@ The MCP server's own checks still apply after the gate: confirmation expiry, own
 The prompt (`agent/prompt.py`) tells the model:
 
 - **Act** when the request has a concrete hook (a dish, cuisine, spice level, price, time or reorder): search, add, preview, then "Shall I place it?".
+- **After a preview, one line.** The web app shows the `preview` event as a card (every item, qty, price, total and ETA; the terminal client prints it as a `PREVIEW:` line), so the model doesn't repeat the items as a list. It replies with one line (restaurant, total, ETA), plus the over-budget or above-₹2000 sentence when it applies, and "Shall I place it?". The smoke run (`--only a,d`) still passes 24/24 with this.
 - **Ask** exactly one short question with 2–3 options when it has none ("I'm hungry"), and change nothing.
 - Use `get_profile` for defaults (city, diet, allergens, budget). Message constraints may only make them stricter.
 - **Budget is checked in code, not by the model's arithmetic.** The model passes the budget to `search_restaurants` as `max_total` with `qty`, and a dish matches only if price × qty + delivery fee ≤ max_total. There are two kinds of budget:

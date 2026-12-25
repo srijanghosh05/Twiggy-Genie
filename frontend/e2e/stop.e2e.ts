@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-import { assertHistoryValid, auth, openAs, signUp } from './helpers'
+import { assertHistoryValid, auth, expect, openAs, signUp, test } from './helpers'
 
 /** Stop mid-turn in a real browser: the fetch is aborted, the backend stores STOPPED
 results so the history stays valid, and the next message works normally. */

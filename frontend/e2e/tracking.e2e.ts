@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-import { auth, openAs, signUp } from './helpers'
+import { auth, expect, openAs, signUp, test } from './helpers'
 
 /** A real order through the UI: preview card -> "Yes, place it" -> the tracking card follows
 GET /orders/{id}/events through every stage to DELIVERED (about 2 minutes at 30 s a stage). */
@@ -64,6 +63,51 @@ test('preview, confirm and track a real order to DELIVERED', async ({ page, requ
   const order = await (await request.get(`/orders/${orderId}`, { headers: auth(user) })).json()
   expect(order.status).toBe('DELIVERED')
   expect(order.timeline.map((t: { stage: string }) => t.stage)).toEqual(['PLACED', 'ACCEPTED', 'PREPARING', 'OUT_FOR_DELIVERY', 'DELIVERED'])
+
+  // The same order in My orders, and its detail page.
+  await page.getByRole('link', { name: 'My orders' }).click()
+  const row = page.getByRole('list', { name: 'Orders' }).getByRole('link').first()
+  await expect(row).toContainText(restaurant.name)
+  await expect(row).toContainText(dish.name)
+  await expect(row.getByTestId('order-status')).toHaveText(/Delivered/)
+  await row.click()
+  const details = page.getByRole('article', { name: 'Order details' })
+  await expect(details.getByRole('region', { name: 'Timeline' }).getByRole('listitem')).toHaveCount(5)
+  await expect(details.getByRole('button', { name: 'Cancel order' })).toHaveCount(0)
+  await page.waitForTimeout(400) // let the fade-in finish
+  await page.screenshot({ path: 'e2e/.results/order-detail-delivered.png', fullPage: true })
+})
+
+/** Cancel from the order page. The order is placed through the REST API (no Gemini needed). */
+test('cancel an order from its detail page', async ({ page, request }) => {
+  const user = await signUp(request)
+  const restaurants = await (await request.get('/restaurants?sort_by=eta&limit=5', { headers: auth(user) })).json()
+  const dish = restaurants.find((r: { is_open: boolean }) => r.is_open).matching_dishes.find((d: { safe_for_me: boolean }) => d.safe_for_me)
+  expect((await request.post('/cart/items', { headers: auth(user), data: { dish_id: dish.id, qty: 1 } })).status()).toBe(200)
+  const preview = await (await request.post('/orders/preview', { headers: auth(user) })).json()
+  const placed = await request.post('/orders', { headers: auth(user), data: { confirmation_id: preview.confirmation_id } })
+  expect(placed.status(), await placed.text()).toBe(201)
+  const order = await placed.json()
+
+  await openAs(page, user, '/my-orders') // a direct page load, like a refresh
+  const row = page.getByRole('list', { name: 'Orders' }).getByRole('link').first()
+  await expect(row.getByTestId('order-status')).toHaveText(/Placed|Accepted/)
+  await row.click()
+  await expect(page).toHaveURL(new RegExp(`/my-orders/${order.id}$`))
+  const details = page.getByRole('article', { name: 'Order details' })
+  await details.getByRole('button', { name: 'Cancel order' }).click()
+  await details.getByRole('button', { name: 'Yes, cancel' }).click()
+  await expect(details.getByTestId('order-status')).toHaveText(/Cancelled/)
+  await expect(page.getByText('Order cancelled.')).toBeVisible()
+  await expect(details.getByRole('region', { name: 'Timeline' })).toContainText('Cancelled')
+  await page.reload() // the detail page survives a refresh too
+  await expect(page.getByRole('article', { name: 'Order details' }).getByTestId('order-status')).toHaveText(/Cancelled/)
+  expect((await (await request.get(`/orders/${order.id}`, { headers: auth(user) })).json()).status).toBe('CANCELLED')
+
+  await page.getByRole('link', { name: 'My orders' }).click()
+  await expect(page.getByRole('list', { name: 'Orders' }).getByTestId('order-status').first()).toHaveText(/Cancelled/)
+  await page.waitForTimeout(400) // let the fade-in finish
+  await page.screenshot({ path: 'e2e/.results/orders-list.png', fullPage: true })
 })
 
 /** Layout check at phone size: the sidebar is behind a menu and the cart is a floating button. */

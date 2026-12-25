@@ -2,12 +2,12 @@
 
 Order food from any AI assistant over MCP. Built for India AI Open, Round 2.
 
-> Work in progress. Full setup, test-token instructions and eval results will be added here.
+> Work in progress: eval results and the deployed URL will be added here. How the pieces fit together: [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Layout
 
 - `backend/` FastAPI app: Twiggy Commerce API, MCP server at `/mcp`, Genie agent
-- `frontend/` React + Vite web app for Genie
+- `frontend/` React + Vite web app for Genie (see [frontend/README.md](frontend/README.md))
 - `backend/data/` seed dataset (120 restaurants, 3,000 dishes, 40 intents)
 
 ## Run the backend locally
@@ -27,6 +27,21 @@ In `backend/.env`:
 - `JWT_SECRET`: at least 32 random characters. The server refuses to start without one (`python -c "import secrets; print(secrets.token_urlsafe(48))"`).
 - `GEMINI_API`: your Google Gemini API key, and `GEMINI_MODEL`: the Gemini model ID to use. Both are needed only by the Genie agent; the REST API and MCP server run without them.
 - `GEMINI_INPUT_PRICE_PER_MTOK` and `GEMINI_OUTPUT_PRICE_PER_MTOK`: the model's paid-tier prices in US dollars per 1M tokens (0.30 and 2.50 for `gemini-3.5-flash-lite`). Used only to report cost in the evals; leave them at 0 and the cost column shows $0.
+
+## Run the web app
+
+With the backend running on port 8000, in another terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://localhost:5173 and sign up. You get the Genie chat with visible tool calls, preview cards
+before every order, a live cart panel, live order tracking, My orders, and voice input where the
+browser supports it. The full feature list, tests and production build are in
+[frontend/README.md](frontend/README.md).
 
 ## Connect over MCP
 

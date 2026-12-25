@@ -17,10 +17,11 @@ import {
   type AssistantMessage, type ChatMessage,
 } from '../lib/chat'
 import { genieApi } from '../lib/genieApi'
+import { paths, patterns } from '../lib/routes'
 import type { ConversationSummary } from '../lib/genieTypes'
 
 export function GeniePage() {
-  const conversationId = useMatch('/c/:conversationId')?.params.conversationId
+  const conversationId = useMatch(patterns.chat)?.params.conversationId
   const navigate = useNavigate()
   const { user } = useAuth()
   const speaker = useSpeaker()
@@ -109,7 +110,7 @@ export function GeniePage() {
         id = (await genieApi.createConversation()).id
         if (ctrl.signal.aborted) throw new DOMException('Aborted', 'AbortError')
         ownNavRef.current = id
-        navigate(`/c/${id}`)
+        navigate(paths.chat(id))
       }
       for await (const ev of genieApi.sendMessage(id, text, ctrl.signal)) {
         if (ev.event === 'cart') {

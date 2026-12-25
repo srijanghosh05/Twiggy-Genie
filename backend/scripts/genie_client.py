@@ -91,6 +91,19 @@ def fmt_cart(cart: dict | None) -> str:
     return f"cart: {lines} · ₹{cart.get('total', 0)}" + (f" ({where})" if where else "")
 
 
+def fmt_preview(p: dict | None) -> str:
+    """The terminal's version of the app's preview card (Genie no longer lists the items itself)."""
+    p = p or {}
+    items = ", ".join(f"{i['name']} × {i['qty']}" for i in p.get("items") or [])
+    where = (p.get("restaurant") or {}).get("name")
+    line = f"PREVIEW: {items} · ₹{p.get('total', 0)} · ETA {p.get('eta_minutes')} min" + (f" ({where})" if where else "")
+    if p.get("high_value"):
+        line += " · HIGH VALUE"
+    if p.get("over_budget"):
+        line += f" · over budget ₹{p.get('budget')}"
+    return line
+
+
 def fmt_done(d: dict) -> str:
     return (f"[{d.get('tool_calls', 0)} tools · {d.get('latency_ms', 0) / 1000:.1f}s · "
             f"{d.get('input_tokens', 0):,} in / {d.get('output_tokens', 0):,} out tokens · "
@@ -109,6 +122,8 @@ def render(event: str, data: dict, style: Style = PLAIN) -> str | None:
         return style.red(f"✗ {data.get('name')}: {data.get('error_code', '')} {data.get('summary', '')}")
     if event == "cart":
         return style.cyan(fmt_cart(data.get("cart")))
+    if event == "preview":
+        return style.cyan(fmt_preview(data.get("preview")))
     if event == "gate_blocked":
         return style.yellow(f"GATE BLOCKED: {data.get('reason', '')}")
     if event == "done":

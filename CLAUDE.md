@@ -13,7 +13,7 @@ It is graded by automated tests and an intent-based eval, so correctness and saf
 - **Auth:** JWT (pyjwt) + bcrypt password hashes
 - **MCP:** `mcp` 2.x `MCPServer` (FastMCP was renamed in mcp 2), Streamable HTTP, stateless, JSON responses, mounted on the FastAPI app at exactly `/mcp`
 - **LLM (Genie agent):** Google Gemini API via the official `google-genai` SDK (`app/llm/gemini.py`); model set by `GEMINI_MODEL` (no default, never hard-coded), key in `GEMINI_API`
-- **Frontend (in progress):** React 19 + Vite + TypeScript + Tailwind v4 in `frontend/`, dev server on `http://localhost:5173` (proxies `/api`, `/auth`, `/restaurants`, `/cart`, `/orders`, `/health` to :8000; production uses `VITE_API_URL`). JWT in localStorage, logout on any 401. Tests: Vitest + React Testing Library (`npm test`, mocked fetch) and Playwright browser tests against a running stack with real Gemini (`npm run e2e`, see `frontend/e2e/README.md`). Done: login, signup, profile page (`PATCH /auth/me`), the Genie screen (chat, cart panel, live order tracking). Next: My orders.
+- **Frontend (in progress):** React 19 + Vite + TypeScript + Tailwind v4 in `frontend/`, dev server on `http://localhost:5173` (proxies `/api`, `/auth`, `/restaurants`, `/cart`, `/orders`, `/health` to :8000; production uses `VITE_API_URL`). JWT in localStorage, logout on any 401. Tests: Vitest + React Testing Library (`npm test`, mocked fetch) and Playwright browser tests against a running stack with real Gemini (`npm run e2e`, see `frontend/e2e/README.md`). Done: login, signup, profile page (`PATCH /auth/me`), the Genie screen (chat, cart panel, live order tracking), My orders + order detail. Page paths must never start with an API prefix (`lib/routes.ts`; `/my-orders`, not `/orders`). Don't import app source into `vite.config.ts`: it breaks Vitest's test collection.
 - **Hosting:** AWS EC2 (small instance, about $22 of credit, so keep it cheap)
 
 ## Layout
@@ -66,12 +66,13 @@ frontend/
   src/
     lib/             # api.ts (fetch + ApiError, 401 -> logout), sse.ts (SSE over fetch: parser + reader),
                      # chat.ts (SSE events / stored history -> chat blocks; pure, unit-tested), genieApi.ts,
-                     # genieTypes.ts, starters.ts, format.ts (times are UTC), profile.ts, types.ts
-    hooks/           # useCart, useOrderTracking (GET /orders/{id}/events, retries), useSpeech (en-IN dictation + speech)
+                     # genieTypes.ts, routes.ts (page paths + API prefixes), starters.ts, format.ts (times are UTC), profile.ts, types.ts
+    hooks/           # useCart, useOrders, useOrderTracking (GET /orders/{id}/events, retries), useSpeech (en-IN dictation + speech)
     components/      # chat/ (messages, tool chips, preview + tracking cards, composer), cart/, orders/, layout/, ui/, profile/
-    pages/           # GeniePage (/ and /c/:id, one element so a new chat isn't remounted mid-stream), auth + profile
+    pages/           # GeniePage (/ and /c/:id, one element so a new chat isn't remounted mid-stream), auth, profile,
+                     # OrdersPage (/my-orders, refreshes while an order is active), OrderDetailPage (/my-orders/:id, live)
     test/            # utils.tsx (fetch mock, live SSE stream, cleanup hooks), fixtures.ts
-  e2e/               # Playwright: Stop mid-turn, order tracked to DELIVERED, mobile layout (*.e2e.ts)
+  e2e/               # Playwright: Stop mid-turn, order tracked to DELIVERED, cancel, My orders, mobile; fails on console errors
 eval/results/        # eval run output (*.jsonl is gitignored)
 ```
 
@@ -187,5 +188,5 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Status (2026-12-25)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, Genie agent backend (MCP tool loop, confirmation gate, SSE API, conversations, outside-change notes, order-events SSE), 331 passing backend tests. Frontend: auth, profile and the Genie screen (51 Vitest tests, 3 Playwright browser tests).
-Next: My orders + polish (stage 4). Not started: eval script, deployment.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, Genie agent backend (MCP tool loop, confirmation gate, SSE API, conversations, outside-change notes, order-events SSE), 331 passing backend tests. Frontend: auth, profile, the Genie screen, My orders and order detail (61 Vitest tests, 4 Playwright browser tests). Docs: README, `frontend/README.md`, `ARCHITECTURE.md`, `docs/agent.md`.
+Not started: eval script (M6), deployment.

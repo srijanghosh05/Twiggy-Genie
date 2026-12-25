@@ -1,4 +1,18 @@
-import { expect, type APIRequestContext, type Page } from '@playwright/test'
+import { test as base, expect as baseExpect, type APIRequestContext, type Page } from '@playwright/test'
+
+/** Every test fails on a browser console error or an uncaught page error. */
+export const test = base.extend<{ consoleErrors: string[] }>({
+  consoleErrors: [async ({ page }, use) => {
+    const errors: string[] = []
+    page.on('console', (m) => {
+      if (m.type() === 'error') errors.push(m.text())
+    })
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`))
+    await use(errors)
+    expect(errors, 'browser console errors').toEqual([])
+  }, { auto: true }],
+})
+export const expect = baseExpect
 
 export interface TestUser {
   token: string
@@ -25,7 +39,7 @@ export const auth = (u: TestUser) => ({ Authorization: `Bearer ${u.token}` })
 export async function openAs(page: Page, user: TestUser, path = '/') {
   await page.addInitScript((token) => localStorage.setItem('twiggy.token', token), user.token)
   await page.goto(path)
-  await expect(page.getByRole('heading', { name: /, Asha$/ }).or(page.getByRole('article', { name: 'Genie' }).first())).toBeVisible()
+  await expect(page.getByRole('heading').first()).toBeVisible()
 }
 
 interface StoredMessage { role: string; content: Record<string, unknown> }

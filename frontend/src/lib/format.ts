@@ -39,6 +39,11 @@ export function parseTime(iso: string): Date {
   return new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : `${iso}Z`)
 }
 
+/** "25 Dec, 2:05 pm" */
+export const when = (iso: string) => parseTime(iso).toLocaleString([], {
+  day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+})
+
 export const clock = (iso: string) => parseTime(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
 /** "just now", "5 min ago", "3 h ago", then a date. */

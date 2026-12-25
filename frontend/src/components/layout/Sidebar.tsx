@@ -4,6 +4,7 @@ import { useAuth } from '../../auth/AuthContext'
 import type { ConversationSummary } from '../../lib/genieTypes'
 import { ago } from '../../lib/format'
 import { profileSummary } from '../../lib/profile'
+import { paths } from '../../lib/routes'
 import { Logo } from '../ui/Logo'
 import { Spinner } from '../ui/Spinner'
 
@@ -33,7 +34,7 @@ export function Sidebar({ conversations, error, activeId, onNewChat, onNavigate 
         <ul className="space-y-0.5">
           {conversations?.map((c) => (
             <li key={c.id}>
-              <NavLink to={`/c/${c.id}`} onClick={onNavigate}
+              <NavLink to={paths.chat(c.id)} onClick={onNavigate}
                 aria-current={c.id === activeId ? 'page' : undefined}
                 className={`flex items-start gap-2 rounded-lg px-2 py-2 text-sm transition ${
                   c.id === activeId ? 'bg-white/8 text-ink-100' : 'text-ink-300 hover:bg-white/5 hover:text-ink-100'}`}>
@@ -56,7 +57,7 @@ export function Sidebar({ conversations, error, activeId, onNewChat, onNavigate 
             <span className="block truncate text-xs text-ink-400">{profileSummary(user)}</span>
           </Link>
         )}
-        <NavLink to="/orders" onClick={onNavigate}
+        <NavLink to={paths.orders} onClick={onNavigate}
           className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-ink-300 hover:bg-white/5 hover:text-ink-100">
           <Package size={16} /> My orders
         </NavLink>

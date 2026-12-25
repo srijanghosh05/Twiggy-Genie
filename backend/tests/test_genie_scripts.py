@@ -28,6 +28,10 @@ def test_render_lines():
     assert render("tool_result", {"name": "add_to_cart", "ok": False, "error_code": "ALLERGEN",
                                   "summary": "ALLERGEN: contains peanut"}).startswith("✗ add_to_cart: ALLERGEN")
     assert render("gate_blocked", {"reason": "no yes"}) == "GATE BLOCKED: no yes"
+    preview = {"restaurant": {"name": "Dosa Den"}, "items": [{"name": "Dosa", "qty": 2}], "total": 2270,
+               "eta_minutes": 31, "high_value": True, "over_budget": True, "budget": 500}
+    assert render("preview", {"preview": preview}) == \
+        "PREVIEW: Dosa × 2 · ₹2270 · ETA 31 min (Dosa Den) · HIGH VALUE · over budget ₹500"
     assert render("error", {"code": "TIMEOUT", "message": "slow"}) == "ERROR TIMEOUT: slow"
     assert "\033[" in render("gate_blocked", {"reason": "r"}, genie_chat.Style(True))
     assert "\033[" not in render("gate_blocked", {"reason": "r"}, PLAIN)

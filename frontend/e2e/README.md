@@ -1,13 +1,14 @@
 # Browser tests (Playwright)
 
-Real Chrome against a **running** stack with real Gemini. Not part of `npm test`: a run costs a
+Real Chrome against a **running** stack with real Gemini. Every test also fails on any browser console error. Not part of `npm test`: a run costs a
 few Gemini calls and takes about 3 minutes, because the tracking test waits for an order to be
 delivered (4 stages × `SIM_SECONDS_PER_STAGE`, 30 s by default).
 
 | Test | Checks |
 |---|---|
 | `stop.e2e.ts` | Stop mid-turn: the fetch is aborted, the backend stores `STOPPED` (history stays valid), the next message works |
-| `tracking.e2e.ts` | Preview card → "Yes, place it" → tracking card shows Placed → Accepted → Preparing → On the way → Delivered; Cancel disappears once out for delivery |
+| `tracking.e2e.ts` | Preview card → "Yes, place it" → tracking card shows Placed → Accepted → Preparing → On the way → Delivered; Cancel disappears once out for delivery; the order then shows in My orders with its full timeline |
+| `tracking.e2e.ts` (cancel) | An order placed through REST, opened by loading `/my-orders` directly, cancelled from its detail page, still cancelled after a refresh |
 | `tracking.e2e.ts` (mobile) | 390 px wide: menu drawer and cart bottom sheet |
 
 The tests create their own users through `/auth/signup`. Point the backend at a throwaway
