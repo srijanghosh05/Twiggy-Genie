@@ -73,7 +73,8 @@ def to_contents(history: list[dict]) -> list[types.Content]:
         if m["role"] == "user":
             out.append(types.Content(role="user", parts=[types.Part(text=m["content"]["text"])]))
         elif m["role"] == "model":
-            out.append(types.Content.model_validate(m["content"]))
+            content = {k: v for k, v in m["content"].items() if k != gate.NOTICE_KEY}
+            out.append(types.Content.model_validate(content))
         elif m["role"] == "tool":
             out.append(_tool_content(m["content"]["results"]))
     return out
@@ -151,6 +152,10 @@ async def run_turn(*, app, user_id: str, token: str, conversation_id: str, text:
     async def save(role: str, content: dict) -> None:
         history.append({"role": role, "content": content})
         await _db(conversations.add_message, user_id, conversation_id, role, content)
+
+    async def save_notice(code: str, text: str) -> None:
+        """A message from the loop, not the model (the gate ignores these)."""
+        await save("model", {"role": "model", "parts": [{"text": text}], gate.NOTICE_KEY: code})
 
     pending: list[Any] = []   # function calls of the last model message still awaiting results
     mid_text = False          # the current model call has streamed text the user is reading
@@ -239,7 +244,7 @@ async def run_turn(*, app, user_id: str, token: str, conversation_id: str, text:
 
                 if stopped:
                     await close_pending("TOOL_LIMIT")
-                    await save("model", {"role": "model", "parts": [{"text": LIMIT_TEXT}]})
+                    await save_notice("TOOL_LIMIT", LIMIT_TEXT)
                     yield "text_delta", {"text": LIMIT_TEXT}
                     yield "error", {"code": "TOOL_LIMIT",
                                     "message": f"Stopped after {s.genie_max_tool_calls} tool calls in one turn"}
@@ -250,13 +255,13 @@ async def run_turn(*, app, user_id: str, token: str, conversation_id: str, text:
     except Exception as exc:
         if _caused_by(exc, TimeoutError):
             await close_pending("TIMEOUT")
-            await save("model", {"role": "model", "parts": [{"text": TIMEOUT_TEXT}]})
+            await save_notice("TIMEOUT", TIMEOUT_TEXT)
             yield "text_delta", {"text": TIMEOUT_TEXT}
             yield "error", {"code": "TIMEOUT", "message": f"Turn exceeded {s.genie_turn_timeout_seconds}s"}
         elif _caused_by(exc, LLMUnavailable):  # still failing after gemini.py's retries
             logger.warning("Genie turn stopped: model API unavailable")
             await close_pending("NOT_RUN")
-            await save("model", {"role": "model", "parts": [{"text": BUSY_TEXT}]})
+            await save_notice("MODEL_UNAVAILABLE", BUSY_TEXT)
             # if the model died mid-sentence, don't glue the notice onto it
             yield "text_delta", {"text": ("\n\n" if mid_text else "") + BUSY_TEXT}
             yield "error", {"code": "MODEL_UNAVAILABLE", "message": BUSY_TEXT}

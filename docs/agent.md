@@ -74,9 +74,11 @@ A `place_order` call is allowed only if all of these hold:
 1. There is a successful `preview_order` in this conversation, with no successful cart change (`add_to_cart`, `update_cart_item`, `remove_from_cart`, `clear_cart`) or placed order after it.
 2. The call's `confirmation_id` is that preview's id.
 3. The latest user message came after the preview and is an explicit yes.
-4. For a high-value preview (total above ₹2000), the gate has already blocked once with "tell the user the total ₹X is above ₹2000 and ask again", and the user said yes again in a later message.
+4. For a high-value preview (total above ₹2000), the gate has already blocked once with "tell the user the total ₹X is above ₹2000 and ask again", the model has actually told the user, and the user said yes again in a later message. "Actually told" means a model message with text was stored after the block. The loop's own notices (busy, timeout, tool limit) are stored with a `notice` key and don't count, and neither do thoughts or a message with only function calls. So if the turn ends in `MODEL_UNAVAILABLE` or a timeout before the warning is shown, the next yes is treated as a first yes again: block and ask.
 
 The gate, not the model, sets `confirm_high_value`. It is true only after rule 4 has passed.
+
+**Identical re-preview.** Sometimes the model calls `preview_order` again after the user's yes (smoke scenario d, organiser intent 5). If the new preview has the same items (dish_id, qty, unit price) and the same total, with no successful cart change in between, the gate treats it as the same preview. It keeps the turn in which the preview was first shown and its high-value warning state, so an earlier yes and an earlier ₹2000 warning still count. `place_order` must still use the newest confirmation_id; the old one is blocked. Any real difference or any cart change resets everything. The prompt also tells the model not to re-preview after a yes unless the cart changed or the confirmation expired.
 
 A blocked call never reaches MCP. The model gets a `GATE_BLOCKED` tool error explaining what to do, and the UI gets a `gate_blocked` event. The gate's state comes entirely from the stored messages, so it can't drift from what actually happened in the conversation.
 

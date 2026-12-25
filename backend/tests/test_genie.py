@@ -497,3 +497,51 @@ def test_model_unavailable_mid_text_starts_on_a_new_line(genie):
     deltas = [d["text"] for d in of(ev, "text_delta")]
     assert deltas[0] == "Your order is" and deltas[1].startswith("\n\nThe AI model is busy")
     assert of(ev, "error")[0]["code"] == "MODEL_UNAVAILABLE"
+
+
+def _hv_dish():
+    return find_dish(lambda d, r: r.is_open and d.veg_type == "veg" and not d.allergens and 200 <= d.price <= 400)
+
+
+def test_repreview_after_second_yes_still_orders(genie):
+    """Smoke run (d): on the second yes the model previews again before placing."""
+    client, llm = genie()
+    u = make_user(client)
+    d = _hv_dish()
+    qty = 2000 // d.price + 1
+    cid = new_conv(client, u)
+    start_order(llm, d.id, qty)
+    send(client, u, cid, f"{qty} of {d.name}")
+    place = calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)}))
+    llm.script(place, say("That's above ₹2000. Confirm again?"))
+    assert of(send(client, u, cid, "yes"), "gate_blocked")
+
+    llm.script(calls(("preview_order", {})), place, say("Placed."))
+    ev = send(client, u, cid, "yes")
+    assert of(ev, "gate_blocked") == [] and orders() == 1
+
+
+def test_high_value_warning_lost_to_outage_is_asked_again(genie):
+    from app.llm.gemini import LLMUnavailable
+    client, llm = genie()
+    u = make_user(client)
+    d = _hv_dish()
+    qty = 2000 // d.price + 1
+    cid = new_conv(client, u)
+    start_order(llm, d.id, qty)
+    send(client, u, cid, f"{qty} of {d.name}")
+    place = calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)}))
+
+    def outage(contents):
+        raise LLMUnavailable("Model API unavailable (503 UNAVAILABLE)")
+    llm.script(place, outage)   # gate blocks, then the model dies before saying anything
+    ev = send(client, u, cid, "yes")
+    assert of(ev, "gate_blocked") and of(ev, "error")[0]["code"] == "MODEL_UNAVAILABLE"
+
+    llm.script(place, say("That's above ₹2000. Confirm again?"))
+    ev = send(client, u, cid, "yes")        # the user never saw the warning: ask again
+    assert "above ₹2000" in of(ev, "gate_blocked")[0]["reason"] and orders() == 0
+
+    llm.script(place, say("Placed."))
+    ev = send(client, u, cid, "yes")
+    assert of(ev, "gate_blocked") == [] and orders() == 1

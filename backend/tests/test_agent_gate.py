@@ -46,6 +46,17 @@ def preview(cid="c1", total=500, high_value=False):
             "result": {"confirmation_id": cid, "total": total, "high_value": high_value}}
 
 
+def model(text="", notice=None, calls=()):
+    parts = ([{"text": text}] if text else []) + [{"function_call": {"name": c}} for c in calls]
+    content = {"role": "model", "parts": parts}
+    if notice:
+        content[gate.NOTICE_KEY] = notice
+    return {"role": "model", "content": content}
+
+
+WARNED = model("That's ₹2600, above ₹2000. Shall I place it?")
+
+
 def ok(name):
     return {"name": name, "ok": True, "result": {}}
 
@@ -108,7 +119,7 @@ def test_high_value_needs_a_second_yes_in_a_later_turn():
     d = check_place_order(base, {"confirmation_id": "c1"})
     assert not d.allowed and d.kind == gate.HIGH_VALUE_KIND and "₹2600" in d.reason and "₹2000" in d.reason
     # retrying in the same turn after the warning is still blocked
-    same_turn = base + [tool(hv_block())]
+    same_turn = base + [tool(hv_block()), WARNED]
     assert not check_place_order(same_turn, {"confirmation_id": "c1"}).allowed
     # a later non-yes is blocked, a later yes passes with confirm_high_value set by the gate
     assert not check_place_order(same_turn + [user("hmm")], {"confirmation_id": "c1"}).allowed
@@ -117,7 +128,81 @@ def test_high_value_needs_a_second_yes_in_a_later_turn():
 
 
 def test_high_value_warning_is_reset_by_a_new_preview():
-    msgs = [user("a"), tool(preview(total=2600, high_value=True)), user("yes"), tool(hv_block()),
+    msgs = [user("a"), tool(preview(total=2600, high_value=True)), user("yes"), tool(hv_block()), WARNED,
             user("b"), tool(preview("c2", total=2700, high_value=True)), user("yes")]
     d = check_place_order(msgs, {"confirmation_id": "c2"})
     assert not d.allowed and d.kind == gate.HIGH_VALUE_KIND
+
+
+# ---------- identical re-preview (backstop for a model that previews again) ----------
+
+def full_preview(cid, items=(("D1", 2, 100),), total=230, high_value=False):
+    return {"name": "preview_order", "ok": True, "result": {
+        "confirmation_id": cid, "total": total, "high_value": high_value,
+        "items": [{"dish_id": d, "qty": q, "unit_price": p} for d, q, p in items]}}
+
+
+def test_identical_repreview_after_yes_is_allowed_with_new_id():
+    msgs = [user("2 dosas"), tool(full_preview("c1")), model("Shall I place it?"), user("yes"),
+            tool(full_preview("c2"))]   # same turn as the yes
+    assert check_place_order(msgs, {"confirmation_id": "c2"}).allowed
+
+
+def test_old_id_after_identical_repreview_is_blocked():
+    msgs = [user("2 dosas"), tool(full_preview("c1")), user("yes"), tool(full_preview("c2"))]
+    d = check_place_order(msgs, {"confirmation_id": "c1"})
+    assert not d.allowed and "latest preview" in d.reason
+
+
+def test_repreview_after_cart_change_is_blocked():
+    msgs = [user("2 dosas"), tool(full_preview("c1")), user("yes"),
+            tool(ok("update_cart_item"), full_preview("c2"))]
+    assert not check_place_order(msgs, {"confirmation_id": "c2"}).allowed
+
+
+@pytest.mark.parametrize("changed", [
+    dict(total=240),                                  # same items, different total
+    dict(items=(("D1", 3, 100),), total=330),         # qty
+    dict(items=(("D1", 2, 110),), total=250),         # unit price
+    dict(items=(("D9", 2, 100),), total=230),         # different dish, same total
+])
+def test_repreview_with_any_difference_is_blocked(changed):
+    msgs = [user("2 dosas"), tool(full_preview("c1")), user("yes"), tool(full_preview("c2", **changed))]
+    d = check_place_order(msgs, {"confirmation_id": "c2"})
+    assert not d.allowed and "replied" in d.reason
+
+
+def test_identical_repreview_keeps_high_value_warning():
+    hv = dict(items=(("D1", 10, 286),), total=2890, high_value=True)
+    msgs = [user("10 biryanis"), tool(full_preview("c1", **hv)), user("yes"), tool(hv_block()), WARNED,
+            user("yes"), tool(full_preview("c2", **hv))]
+    d = check_place_order(msgs, {"confirmation_id": "c2"})
+    assert d.allowed and d.confirm_high_value
+
+
+# ---------- the ₹2000 warning counts only once the user was actually told ----------
+
+HV = preview(total=2600, high_value=True)
+
+
+@pytest.mark.parametrize("ending", [
+    [],                                               # turn ended right after the block
+    [model(notice="MODEL_UNAVAILABLE", text="The AI model is busy right now.")],
+    [model(notice="TIMEOUT", text="Sorry, that took too long.")],
+    [model(calls=("view_cart",))],                    # a model message without text
+    [model(text="   ")],
+])
+def test_warning_not_delivered_means_next_yes_is_a_first_yes(ending):
+    msgs = [user("feast"), tool(HV), user("yes"), tool(hv_block())] + ending + [user("yes")]
+    d = check_place_order(msgs, {"confirmation_id": "c1"})
+    assert not d.allowed and d.kind == gate.HIGH_VALUE_KIND
+    # once the model has stated the warning, the next yes passes
+    msgs += [tool(hv_block()), WARNED, user("yes")]
+    d = check_place_order(msgs, {"confirmation_id": "c1"})
+    assert d.allowed and d.confirm_high_value
+
+
+def test_thought_text_is_not_a_warning():
+    thought = {"role": "model", "content": {"role": "model", "parts": [{"text": "total is high", "thought": True}]}}
+    msgs = [user("feast"), tool(HV), user("yes"), tool(hv_block()), thought, user("yes")]
+    assert check_place_order(msgs, {"confirmation_id": "c1"}).kind == gate.HIGH_VALUE_KIND
