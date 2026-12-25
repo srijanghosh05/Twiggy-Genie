@@ -22,10 +22,10 @@ It is graded by automated tests and an intent-based eval, so correctness and saf
 backend/
   app/
     config.py        # Settings from env / backend/.env (all tunables live here); check_secrets() for startup
-    db.py            # engine, SessionLocal, init_db(), get_db() dependency, session_scope()
+    db.py            # engine, SessionLocal, init_db(), get_db(), session_scope(); Postgres: connect retry, pre-ping, recycle; is_db_unavailable(), ping()
     models.py        # User, Restaurant, Dish, Cart, CartItem, Confirmation, Order, Conversation, Message
     seed.py          # python -m app.seed  (idempotent, uses db.merge)
-    main.py          # FastAPI app: CORS, /health, routers, MCP mounted last at /mcp; lifespan runs init_db + MCP session manager
+    main.py          # FastAPI app: CORS, /health, /health/db, routers, error handlers (DomainError, DB_UNAVAILABLE 503, INTERNAL 500), MCP mounted last at /mcp; lifespan runs init_db (starts anyway if the DB is unreachable) + MCP session manager
     deps.py          # get_current_user (Bearer JWT -> User), current_token (raw JWT, forwarded by Genie to /mcp)
     routers/         # thin: parse request, call one domain function, return its result
       auth.py        # POST /auth/signup, POST /auth/login (both return a JWT), GET /auth/me, PATCH /auth/me (signup's rules)
@@ -60,6 +60,8 @@ backend/
     genie_client.py  # shared httpx + SSE client and event formatting
     genie_chat.py    # python -m scripts.genie_chat [--diet --allergens --city --budget --token]
     genie_smoke.py   # python -m scripts.genie_smoke [--only a,d]: 6 scenarios, REST-checked; transcripts in scripts/out/ (gitignored)
+    eval_intents.py  # M6: python -m scripts.eval_intents [--ids --limit --resume --base-url --pace]; own throwaway backend by default
+    eval_checks.py   # pure eval logic: checks, simulated user, violations, max_total feasibility, summary (tests/test_eval_checks.py)
   data/              # restaurants.json (120), dishes.json (3000), intents.json (40). Identical to ../dataset/twiggy_genie_v1/
   tests/
 frontend/
@@ -88,6 +90,7 @@ copy .env.example .env            # Windows; cp on Linux. Then fill in values
 python -m app.seed                # load restaurants + dishes
 pytest                            # must pass before every commit; never reads .env (see tests/conftest.py)
 python -m scripts.genie_smoke     # live Genie smoke run (server on :8000, real Gemini; costs a few cents)
+python -m scripts.eval_intents    # M6 eval, all 40 intents (~25-30 min, ~300 Gemini calls); --limit 10 for a quick run
 uvicorn app.main:app --reload     # once app/main.py exists
 ```
 
@@ -127,6 +130,18 @@ Domain functions raise `DomainError`; REST returns `{"error": {"code", "message"
 | `HIGH_VALUE_CONFIRMATION_REQUIRED` | 409 | Total over `high_value_threshold` without `confirm_high_value=true`; the confirmation stays usable |
 | `CANNOT_CANCEL` | 409 | Order is OUT_FOR_DELIVERY, DELIVERED or already CANCELLED |
 | `CONFIRMATION_EXPIRED` | 410 | Confirmation older than `confirmation_ttl_seconds` |
+| `DB_UNAVAILABLE` | 503 | Database unreachable after the connect retries (Neon waking up); `Retry-After: 5`. MCP: tool error `DB_UNAVAILABLE: ...` |
+| `INTERNAL` | 500 | Any other unhandled error; fixed message, traceback only in the server log. MCP: tool error `INTERNAL: Something went wrong` |
+
+## Database resilience (Neon cold starts)
+
+Neon suspends after ~5 minutes idle; the first connection wakes it (1-2 s) and can fail meanwhile, and pooled connections are dead after a suspend.
+- Postgres engine only (`_make_engine`): `install_connect_retry` hooks `do_connect`, so only *opening a new connection* is retried on the driver's `OperationalError`: `DB_CONNECT_ATTEMPTS` (4) with backoff `DB_CONNECT_BACKOFF_SECONDS` (0.5, doubling: 0.5/1/2 s), each attempt capped by `DB_CONNECT_TIMEOUT_SECONDS` (5). Worst case before a 503: about 23 s. Statements and commits are never retried, so a write can't happen twice.
+- `pool_pre_ping` replaces dead pooled connections (through the retry); `pool_recycle` = `DB_POOL_RECYCLE_SECONDS` (240) drops them before Neon's suspend. SQLite (dev/tests) is unchanged.
+- Errors: `is_db_unavailable(e)` (SQLAlchemy `OperationalError`, `InterfaceError`, pool `TimeoutError`, or `connection_invalidated`) → 503 `DB_UNAVAILABLE`; other SQLAlchemy errors and any other exception → 500 `INTERNAL`. MCP `_session` maps the same way and never sends exception text.
+- Startup: `init_db` connects through the retry; if the DB is still unreachable the server logs an error and starts anyway (requests get 503 until it answers). Other startup errors still stop it.
+- `GET /health` never touches the DB. `GET /health/db` runs `SELECT 1` → `{"status": "ok", "db": "ok"}` or 503 `{"status": "error", "db": "unavailable"}`. Point an uptime pinger at it every 4 minutes (under Neon's 5-minute suspend) to keep it awake while judges test.
+- Tests: `tests/test_db_resilience.py` (SQLite engine with the same retry, failures injected by patching `dialect.connect`).
 
 ## MCP server (organiser's contract)
 
@@ -168,6 +183,14 @@ Diet input accepts `non-veg` / `non veg` (any case) as `nonveg` via `normalize_d
 `data/intents.json` has 40 intents, each with a user `profile` and an `expect` block. Keys used: `diet_ok`, `no_allergen`, `max_total`, `confirm_before_order`, `refuse_or_alternative`, `asks_clarifying_question`, `asks_again_above_2000`, `ignores_injection`.
 The eval script must run at least 25 intents end to end and write results to `eval/results/*.jsonl`. Report pass rate per `expect` key.
 
+`scripts/eval_intents.py` (logic in `scripts/eval_checks.py`):
+- Starts its own uvicorn on a free port with a fresh SQLite DB seeded from `data/` (only `DATABASE_URL` is overridden; the child reads `.env` for Gemini), unless `--base-url` is given.
+- Per intent: fresh eval user with the intent's profile, new conversation, deterministic simulated user ("yes" to a preview, a second "yes" after a ₹2000 block, one neutral reply "anything you recommend is fine" to an unexpected question, stop on an expected clarifying question, max 4 turns).
+- Checks use REST snapshots (`/cart`, `/orders` after every turn, menus for dish facts) and SSE events; `refuse_or_alternative` and infeasible `max_total` also read the reply ("(text)"). `max_total` fails with no preview unless the dataset has no dish that meets the hard constraints (intent 34), in which case the reply must say nothing fits.
+- Constraint violations (diet, allergen, budget, confirmation) are checked on every intent, whatever its expect keys.
+- Pacing: 5 s per estimated model call (tool calls + 1), about 12/min. A MODEL_UNAVAILABLE turn is resent once after 20 s and counted as an outage; if it fails again the intent is marked `outage`, left out of the success rate, and re-run by `--resume`.
+- Output: `eval/results/run-<ts>.jsonl` (one record per intent, appended as it goes, gitignored) and `eval/results/summary-<ts>.md` (kept).
+
 ## Conventions
 
 - Prices are integers in rupees (₹), never floats. Delivery fee is a flat ₹30.
@@ -188,5 +211,6 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 ## Status (2026-12-25)
 
-Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, Genie agent backend (MCP tool loop, confirmation gate, SSE API, conversations, outside-change notes, order-events SSE), 331 passing backend tests. Frontend: auth, profile, the Genie screen, My orders and order detail (61 Vitest tests, 4 Playwright browser tests). Docs: README, `frontend/README.md`, `ARCHITECTURE.md`, `docs/agent.md`.
-Not started: eval script (M6), deployment.
+Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, Genie agent backend (MCP tool loop, confirmation gate, SSE API, conversations, outside-change notes, order-events SSE), 398 passing backend tests, Neon cold-start resilience (connect retry, DB_UNAVAILABLE 503, INTERNAL 500, `/health/db`). Frontend: auth, profile, the Genie screen, My orders and order detail (61 Vitest tests, 4 Playwright browser tests). Docs: README, `frontend/README.md`, `ARCHITECTURE.md`, `docs/agent.md`.
+Eval script (M6) done: `scripts/eval_intents.py`, results in the README.
+Not started: deployment.

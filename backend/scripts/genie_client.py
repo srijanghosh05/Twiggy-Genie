@@ -169,8 +169,11 @@ class GenieClient:
                 err = r.text[:200]
             raise GenieError(f"{method} {path} failed ({r.status_code}): {err}")
 
-    def get_eval_token(self, *, diet: str, allergens: list[str], city: str, budget: int) -> str:
-        body = {"diet": diet, "allergens": allergens, "city": city, "budget": budget}
+    def get_eval_token(self, *, diet: str, allergens: list[str], city: str, budget: int | None = None) -> str:
+        """Fresh eval user; budget None leaves the server's default."""
+        body = {"diet": diet, "allergens": allergens, "city": city}
+        if budget is not None:
+            body["budget"] = budget
         self.token = self._request("POST", "/api/eval/token", json=body).json()["token"]
         return self.token
 

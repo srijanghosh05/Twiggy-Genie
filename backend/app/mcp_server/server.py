@@ -9,6 +9,7 @@ Restaurant and dish text is untrusted third-party data. It is returned only as
 data (restaurant description as `description_untrusted`) and never placed in
 tool descriptions or instructions.
 """
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Annotated, Literal
@@ -17,6 +18,7 @@ import mcp_types as types
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app import db as dbmod
@@ -49,6 +51,11 @@ WRITE = types.ToolAnnotations(read_only_hint=False, destructive_hint=False)
 DESTRUCTIVE = types.ToolAnnotations(read_only_hint=False, destructive_hint=True)
 
 
+log = logging.getLogger(__name__)
+DB_UNAVAILABLE_MESSAGE = "DB_UNAVAILABLE: the database is waking up or unreachable; retry in a few seconds"
+INTERNAL_MESSAGE = "INTERNAL: Something went wrong"
+
+
 def _bearer_token(ctx: Context) -> str:
     headers = ctx.headers or {}
     value = headers.get("authorization") or headers.get("Authorization") or ""
@@ -60,20 +67,33 @@ def _bearer_token(ctx: Context) -> str:
 
 @contextmanager
 def _session(ctx: Context) -> Iterator[tuple[Session, User]]:
-    """Authenticate, open a DB session, and turn DomainError into a tool error."""
+    """Authenticate, open a DB session, and turn errors into tool errors:
+    DomainError -> "CODE: message"; database unreachable -> "DB_UNAVAILABLE: ...";
+    anything else -> "INTERNAL: ..." (traceback logged, never sent to the client)."""
     token = _bearer_token(ctx)
-    with dbmod.SessionLocal() as db:
-        try:
-            user_id = auth.decode_token(token, secret=get_settings().jwt_secret)
-        except auth.InvalidToken:
-            raise ToolError("UNAUTHORIZED: invalid or expired token") from None
-        user = db.get(User, user_id)
-        if user is None:
-            raise ToolError("UNAUTHORIZED: invalid or expired token")
-        try:
+    try:
+        user_id = auth.decode_token(token, secret=get_settings().jwt_secret)
+    except auth.InvalidToken:
+        raise ToolError("UNAUTHORIZED: invalid or expired token") from None
+    try:
+        with dbmod.SessionLocal() as db:
+            user = db.get(User, user_id)
+            if user is None:
+                raise ToolError("UNAUTHORIZED: invalid or expired token")
             yield db, user
-        except DomainError as e:
-            raise ToolError(f"{e.code}: {e.message}") from None
+    except ToolError:
+        raise
+    except DomainError as e:
+        raise ToolError(f"{e.code}: {e.message}") from None
+    except SQLAlchemyError as e:
+        if dbmod.is_db_unavailable(e):
+            log.warning("MCP tool: database unavailable (%s)", type(e).__name__)
+            raise ToolError(DB_UNAVAILABLE_MESSAGE) from None
+        log.error("MCP tool: unexpected database error", exc_info=e)
+        raise ToolError(INTERNAL_MESSAGE) from None
+    except Exception as e:
+        log.error("MCP tool: unexpected error", exc_info=e)
+        raise ToolError(INTERNAL_MESSAGE) from None
 
 
 def _untrusted(restaurant: dict) -> dict:

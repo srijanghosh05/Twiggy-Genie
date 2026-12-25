@@ -15,6 +15,13 @@ class Settings(BaseSettings):
     # SQLite for local dev and tests; Neon Postgres URL in production
     # e.g. postgresql+psycopg://user:pass@host/db?sslmode=require
     database_url: str = f"sqlite:///{BACKEND_DIR / 'twiggy.db'}"
+    # Postgres only (Neon suspends after ~5 min idle and takes 1-2 s to wake).
+    # Opening a NEW connection is retried on connection errors; statements never are.
+    # Worst case before a 503: attempts x timeout + backoff (0.5+1+2) = 4 x 5 + 3.5 = 23.5 s.
+    db_connect_attempts: int = 4
+    db_connect_backoff_seconds: float = 0.5   # doubles after each failed attempt
+    db_connect_timeout_seconds: int = 5       # per attempt (libpq connect_timeout)
+    db_pool_recycle_seconds: int = 240        # below Neon's idle suspend
 
     jwt_secret: str = DEFAULT_JWT_SECRET  # refused at startup; see check_secrets
     jwt_ttl_hours: int = 24 * 7
