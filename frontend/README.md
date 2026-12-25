@@ -55,7 +55,9 @@ To use another backend address: `BACKEND_URL=http://localhost:8100 npm run dev`.
 
 ## Production build
 
-Build on your machine (the EC2 instance is too small to build) and upload `dist/`:
+Build on your machine (the EC2 instance is too small to build) and upload `dist/`. The live
+site serves the app and the API from one origin, so it is built with `VITE_API_URL` unset; the
+exact steps and the Caddy config are in [ARCHITECTURE.md → Deployment](../ARCHITECTURE.md#deployment).
 
 ```bash
 VITE_API_URL=https://api.example.com npm run build    # the backend's origin; omit if served from the same origin

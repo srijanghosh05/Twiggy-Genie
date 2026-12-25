@@ -2,13 +2,59 @@
 
 Order food from any AI assistant over MCP. Built for India AI Open, Round 2.
 
-> Work in progress: eval results and the deployed URL will be added here. How the pieces fit together: [ARCHITECTURE.md](ARCHITECTURE.md).
+**Live:** https://twiggygenie-sri.duckdns.org · MCP endpoint: `https://twiggygenie-sri.duckdns.org/mcp`
+
+How the pieces fit together, and how it's deployed: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+## Try it
+
+**Web app:** open https://twiggygenie-sri.duckdns.org, sign up, and ask Genie for food ("something spicy under 300 that arrives in 30 minutes"). You see every tool call it makes, a preview card before each order, the cart, and live tracking once an order is placed.
+
+**1. Get a test token.** `POST /api/eval/token` creates a fresh test user with the profile you send and returns `{"token": "..."}`. Each call makes a new user, so you can try different diets and allergies.
+
+```bash
+curl -X POST https://twiggygenie-sri.duckdns.org/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+```
+
+PowerShell (Windows PowerShell's `curl` is a different command, so use this instead):
+
+```powershell
+$body = @{ diet = "veg"; allergens = @("peanut"); city = "Bengaluru"; budget = 500 } | ConvertTo-Json
+$token = (Invoke-RestMethod -Method Post -Uri "https://twiggygenie-sri.duckdns.org/api/eval/token" -ContentType "application/json" -Body $body).token
+$token
+```
+
+`diet` is `veg`, `jain`, `eggetarian` or `nonveg`. `city` is one of Bengaluru, Mumbai, Delhi, Hyderabad, Chennai or Pune. `budget` is in rupees (default 500). The token is valid for 7 days.
+
+**2. Connect Claude Code** (replace `<token>`):
+
+```bash
+claude mcp add --transport http twiggy https://twiggygenie-sri.duckdns.org/mcp --header "Authorization: Bearer <token>"
+```
+
+Then ask Claude something like "find me a vegetarian dinner under ₹350 and order it". The server's instructions tell the client to show the preview and wait for your yes. Whatever the client does, `place_order` fails without a valid confirmation id from `preview_order`, and diet and allergen rules are enforced on the server.
+
+**3. Or use MCP Inspector:**
+
+```bash
+npx @modelcontextprotocol/inspector
+```
+
+1. In the Inspector, set **Transport Type** to **Streamable HTTP** and the URL to `https://twiggygenie-sri.duckdns.org/mcp`.
+2. Add the header `Authorization` with the value `Bearer <token>`.
+3. Click **Connect**, then open **Tools** and **List Tools**.
+4. Try `get_profile`, then `search_restaurants` (for example `{"cuisine": "South Indian", "max_total": 300}`), `add_to_cart`, `preview_order` and `place_order` with the `confirmation_id` from the preview.
+
+Tools and ordering rules are described under [Connect over MCP](#connect-over-mcp). Health checks: `/health` (the process) and `/health/db` (the database).
 
 ## Layout
 
 - `backend/` FastAPI app: Twiggy Commerce API, MCP server at `/mcp`, Genie agent
 - `frontend/` React + Vite web app for Genie (see [frontend/README.md](frontend/README.md))
 - `backend/data/` seed dataset (120 restaurants, 3,000 dishes, 40 intents)
+- `deploy/` reference Caddyfile and systemd unit for the live server (no secrets)
 
 ## Run the backend locally
 
@@ -45,7 +91,7 @@ browser supports it. The full feature list, tests and production build are in
 
 ## Connect over MCP
 
-The MCP server is at `http://localhost:8000/mcp` (Streamable HTTP, stateless). Every user has their own bearer token.
+The live server is at `https://twiggygenie-sri.duckdns.org/mcp` (see [Try it](#try-it)). A local backend serves the same endpoint at `http://localhost:8000/mcp` (Streamable HTTP, stateless). Every user has their own bearer token. The commands below are for a local backend.
 
 **1. Get a test token.** `POST /api/eval/token` creates a fresh user with the profile you send and returns `{"token": "..."}`:
 
@@ -75,7 +121,7 @@ In the Inspector, choose transport **Streamable HTTP**, URL `http://localhost:80
 
 Refused calls come back as tool errors with a code, for example `ALLERGEN: ...`, `DIET: ...`, `CLOSED: ...` or `UNAUTHORIZED: ...`.
 
-**Deploying:** add your public host to `MCP_ALLOWED_HOSTS` in `backend/.env` (for example `twiggy.example.com`), or requests to `/mcp` are rejected with 421.
+**Deploying:** add your public host to `MCP_ALLOWED_HOSTS` in `backend/.env` (for example `twiggy.example.com`), or requests to `/mcp` are rejected with 421. The live setup (Caddy, systemd, Neon, updates) is in [ARCHITECTURE.md → Deployment](ARCHITECTURE.md#deployment), with reference config in [`deploy/`](deploy/).
 
 ## Evals
 

@@ -1,0 +1,30 @@
+# Reference Caddyfile for the live deployment (/etc/caddy/Caddyfile on the EC2 box).
+# No secrets here. Caddy gets and renews the Let's Encrypt certificate for this
+# hostname by itself (ports 80 and 443 open in the security group).
+#
+# One origin: API paths go to uvicorn, everything else is the React app, so the
+# browser never makes a cross-origin request (no CORS) and the frontend is built
+# with VITE_API_URL unset. Keep the path list in sync with API_PREFIXES in
+# frontend/src/lib/routes.ts.
+
+twiggygenie-sri.duckdns.org {
+	@api path /api /api/* /auth /auth/* /restaurants /restaurants/* /cart /cart/* /orders /orders/* /health /health/* /mcp /mcp/*
+
+	handle @api {
+		# Genie replies and order tracking are Server-Sent Events: flush every chunk
+		# at once instead of buffering. The Host header is passed through unchanged,
+		# so it must be listed in MCP_ALLOWED_HOSTS for /mcp.
+		reverse_proxy 127.0.0.1:8000 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		# The SPA: real files from the build, anything else falls back to index.html
+		# so client-side routes (/my-orders, /c/<id>) survive a refresh.
+		root * /srv/twiggy
+		encode zstd gzip
+		try_files {path} /index.html
+		file_server
+	}
+}

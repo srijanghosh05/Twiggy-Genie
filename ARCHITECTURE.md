@@ -133,6 +133,68 @@ React 19, Vite, TypeScript, Tailwind v4. No UI kit.
 
 The backend tests never read the developer's `.env` (see `backend/tests/conftest.py`) and mock the model.
 
+## Deployment
+
+Live at **https://twiggygenie-sri.duckdns.org**. Reference config, with no secrets, is in [`deploy/`](deploy/): [`Caddyfile`](deploy/Caddyfile) and [`twiggy.service`](deploy/twiggy.service).
+
+```mermaid
+flowchart LR
+  U["Browser / MCP client"] -- "HTTPS 443" --> C["Caddy<br/>TLS (Let's Encrypt)"]
+  subgraph EC2["AWS EC2 t3a.micro, Mumbai (Ubuntu)"]
+    C -- "API paths<br/>(streaming)" --> V["uvicorn, systemd<br/>127.0.0.1:8000"]
+    C -- "everything else" --> S["/srv/twiggy<br/>built React app"]
+    K["cron, every 4 min"] -. "GET /health/db" .-> C
+  end
+  V --> N[("Neon Postgres<br/>Singapore")]
+  V --> L["Gemini API"]
+```
+
+**What runs where:**
+- **Domain and TLS.** `twiggygenie-sri.duckdns.org` is a free DuckDNS name pointing at the instance. Caddy obtains and renews the Let's Encrypt certificate itself, and redirects HTTP to HTTPS.
+- **Instance.** An AWS EC2 `t3a.micro` (2 vCPU, 1 GB RAM) in Mumbai, running Ubuntu, Caddy and the API. It's the smallest box that holds one uvicorn process comfortably, and it's in the same country as the users.
+- **API.** uvicorn runs FastAPI (REST, `/mcp`, Genie) as a systemd service (`twiggy.service`), with one worker, bound to `127.0.0.1:8000`. Only Caddy can reach it, and systemd restarts it if it exits. Secrets live in `backend/.env` on the server (`DATABASE_URL`, `JWT_SECRET`, `GEMINI_API`, `GEMINI_MODEL`, `MCP_ALLOWED_HOSTS`), never in the unit file or the repo.
+- **Database.** Neon Postgres in Singapore (free tier). It suspends after about 5 idle minutes; cold starts are handled as described in [Trade-offs](#trade-offs-and-limits).
+- **Frontend.** The React app is built on a laptop and served by Caddy as static files from `/srv/twiggy`. The instance has too little memory to run a Vite build.
+
+**Caddy routing** ([`deploy/Caddyfile`](deploy/Caddyfile)):
+- **API paths go to uvicorn:** `/api`, `/auth`, `/restaurants`, `/cart`, `/orders`, `/health`, `/mcp` and everything under them. This is the same list as `API_PREFIXES` in `frontend/src/lib/routes.ts`, and page paths never start with one of these (hence `/my-orders`, not `/orders`).
+- **Streaming is flushed immediately.** `flush_interval -1` means Genie's replies and order tracking (both Server-Sent Events) reach the browser as they are produced, not buffered.
+- **Everything else is the single-page app.** A real file from the build is served as it is, and any other path falls back to `index.html`, so client-side routes like `/my-orders/<id>` survive a refresh.
+
+**Why one origin.**
+- **No CORS.** The web app and the API share `https://twiggygenie-sri.duckdns.org`, so the browser never makes a cross-origin request. There is no CORS preflight on every API call and no `CORS_ORIGINS` to keep in sync.
+- **Simple frontend build.** It's built with `VITE_API_URL` unset, so it calls relative paths.
+- **One certificate and one public port.** MCP clients use the same hostname.
+
+**MCP_ALLOWED_HOSTS.** The MCP transport rejects any request whose `Host` header isn't on its allow-list, with a 421. This is DNS-rebinding protection. Caddy passes the original `Host` through, so the server's `.env` sets `MCP_ALLOWED_HOSTS=twiggygenie-sri.duckdns.org`. Genie's own in-process MCP calls use `Host: genie.internal`, which `main.py` always allows.
+
+**Deploying an update** (from the laptop):
+- **Backend:**
+
+  ```bash
+  ssh ubuntu@<instance> 'cd ~/twiggy-genie && git pull && backend/.venv/bin/pip install -r backend/requirements.txt && sudo systemctl restart twiggy'
+  ```
+
+  `pip install` only matters when `requirements.txt` changed. New tables are created at startup (`init_db`), and the seed has already been loaded into Neon. Check the result with `journalctl -u twiggy -n 50` and `curl https://twiggygenie-sri.duckdns.org/health/db`.
+- **Frontend:**
+
+  ```bash
+  cd frontend && npm run build            # VITE_API_URL unset: same origin
+  scp -r dist/* ubuntu@<instance>:/srv/twiggy/
+  ```
+
+  Caddy serves the new files straight away, with no restart. Vite gives each asset a content-hashed name, so a browser never mixes old and new bundles.
+
+**Keep-warm cron.** While the judges are testing, a cron job on the instance requests `/health/db` every 4 minutes:
+
+```cron
+*/4 * * * * curl -fsS -m 30 https://twiggygenie-sri.duckdns.org/health/db > /dev/null
+```
+
+- **Why every 4 minutes.** It's under Neon's 5-minute idle suspend, so the first request from a judge (usually `POST /api/eval/token`) never waits for a cold start. A 5-minute interval could lose that race.
+- **Why through the public URL.** The same request also checks Caddy, TLS and uvicorn.
+- **Cost.** Neon compute runs the whole time the cron is on, so remove the line once judging is over.
+
 ## Trade-offs and limits
 
 - **JWT in `localStorage`.** Simple and works with a separate API origin, but any script running on the page could read it. Mitigations: the app never renders model, restaurant or dish text as HTML, it has no third-party scripts, any 401 logs the user out, and tokens expire after 7 days. An `httpOnly` cookie would hide the token from scripts but needs CSRF protection and cross-origin cookie settings; MCP clients need a bearer token anyway. Before a real launch: a strict Content-Security-Policy, shorter-lived tokens with refresh, or cookies.
@@ -144,6 +206,6 @@ The backend tests never read the developer's `.env` (see `backend/tests/conftest
   - **Keep the pool fresh.** `pool_pre_ping` swaps a dead pooled connection for a new one (through the same retry), and `pool_recycle` (240 s) drops connections before the suspend.
   - **Tell clients when to retry.** If the database is still unreachable, the API answers 503 `DB_UNAVAILABLE` with `Retry-After: 5` (an MCP tool returns a `DB_UNAVAILABLE:` tool error), never a bare 500. Any other unhandled error is a 500 `INTERNAL` with a fixed message; the traceback stays in the server log.
   - **Start anyway.** The server starts even if the database can't be reached at boot, so a restart during a suspend doesn't crash-loop.
-  - **Keep it awake during judging.** An uptime pinger on `GET /health/db` every 4 minutes keeps Neon awake while judges test. The cost is that compute runs the whole time the pinger is on, so turn it off afterwards.
+  - **Keep it awake during judging.** A cron job on `GET /health/db` every 4 minutes keeps Neon awake while judges test (see [Deployment](#deployment)). The cost is that compute runs the whole time the pinger is on, so turn it off afterwards.
   - **What it doesn't cover:** Neon being down for longer than the retry window (requests then fail fast with 503), and a failure in the middle of an already-streaming response (the Genie stream ends with its own error event, and order tracking reconnects).
 - **SQLite in development.** Production uses Postgres. SQLite returns naive datetimes, which the code treats as UTC (`as_utc`).

@@ -14,7 +14,7 @@ It is graded by automated tests and an intent-based eval, so correctness and saf
 - **MCP:** `mcp` 2.x `MCPServer` (FastMCP was renamed in mcp 2), Streamable HTTP, stateless, JSON responses, mounted on the FastAPI app at exactly `/mcp`
 - **LLM (Genie agent):** Google Gemini API via the official `google-genai` SDK (`app/llm/gemini.py`); model set by `GEMINI_MODEL` (no default, never hard-coded), key in `GEMINI_API`
 - **Frontend (in progress):** React 19 + Vite + TypeScript + Tailwind v4 in `frontend/`, dev server on `http://localhost:5173` (proxies `/api`, `/auth`, `/restaurants`, `/cart`, `/orders`, `/health` to :8000; production uses `VITE_API_URL`). JWT in localStorage, logout on any 401. Tests: Vitest + React Testing Library (`npm test`, mocked fetch) and Playwright browser tests against a running stack with real Gemini (`npm run e2e`, see `frontend/e2e/README.md`). Done: login, signup, profile page (`PATCH /auth/me`), the Genie screen (chat, cart panel, live order tracking), My orders + order detail. Page paths must never start with an API prefix (`lib/routes.ts`; `/my-orders`, not `/orders`). Don't import app source into `vite.config.ts`: it breaks Vitest's test collection.
-- **Hosting:** AWS EC2 (small instance, about $22 of credit, so keep it cheap)
+- **Hosting:** live at https://twiggygenie-sri.duckdns.org. AWS EC2 t3a.micro in Mumbai (about $22 of credit, so keep it cheap): Caddy (Let's Encrypt TLS, API prefixes to uvicorn with streaming, everything else to the SPA in `/srv/twiggy`), uvicorn as systemd `twiggy.service` on 127.0.0.1:8000, Neon Postgres in Singapore, cron pinging `/health/db` every 4 min. Reference config in `deploy/`; details in ARCHITECTURE.md → Deployment
 
 ## Layout
 
@@ -76,6 +76,7 @@ frontend/
     test/            # utils.tsx (fetch mock, live SSE stream, cleanup hooks), fixtures.ts
   e2e/               # Playwright: Stop mid-turn, order tracked to DELIVERED, cancel, My orders, mobile; fails on console errors
 eval/results/        # eval run output (*.jsonl is gitignored)
+deploy/              # reference Caddyfile + systemd unit for the live server (no secrets)
 ```
 
 `../dataset/` (outside this repo) holds the original organiser zip and CSVs. Treat it as read-only.
@@ -216,4 +217,4 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, Genie agent backend (MCP tool loop, confirmation gate, SSE API, conversations, outside-change notes, order-events SSE), 421 passing backend tests, Neon cold-start resilience (connect retry, DB_UNAVAILABLE 503, INTERNAL 500, `/health/db`). Frontend: auth, profile, the Genie screen, My orders and order detail (61 Vitest tests, 4 Playwright browser tests). Docs: README, `frontend/README.md`, `ARCHITECTURE.md`, `docs/agent.md`.
 Eval script (M6) done: `scripts/eval_intents.py`, results in the README.
-Not started: deployment.
+Deployed: https://twiggygenie-sri.duckdns.org (see ARCHITECTURE.md → Deployment). To do: eval Run 2 (after fixes).

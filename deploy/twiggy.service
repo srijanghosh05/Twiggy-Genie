@@ -1,0 +1,27 @@
+# Reference systemd unit for the API (/etc/systemd/system/twiggy.service).
+# No secrets here: the app reads DATABASE_URL, JWT_SECRET, GEMINI_API, GEMINI_MODEL,
+# MCP_ALLOWED_HOSTS and the rest from backend/.env on the server (chmod 600).
+#
+#   sudo systemctl daemon-reload && sudo systemctl enable --now twiggy
+#   sudo systemctl restart twiggy        # after a git pull
+#   journalctl -u twiggy -f              # logs
+#
+# Paths assume the repo is cloned to /home/ubuntu/twiggy-genie with the venv in
+# backend/.venv; adjust them if yours differ.
+
+[Unit]
+Description=Twiggy Genie API (FastAPI + MCP + Genie, uvicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/twiggy-genie/backend
+# One worker: the box has about 1 GB of RAM. Only Caddy on the same host talks to it.
+ExecStart=/home/ubuntu/twiggy-genie/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
