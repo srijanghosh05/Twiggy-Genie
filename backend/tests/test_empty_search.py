@@ -124,3 +124,4 @@ def test_prompt_rules_from_the_eval_failures():
     assert "After two searches that return no restaurants" in p and "available_cuisines" in p
     assert "A neutral answer never relaxes a budget, diet or allergen the user stated" in p   # intent 34
     assert "If available_cuisines is empty" in p and "ask whether to raise the budget" in p
+    assert "Both preview_order and place_order are blocked" in p and "is not a new budget" in p  # intent 34, Run 3

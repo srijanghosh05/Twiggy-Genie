@@ -43,10 +43,13 @@ Budget (the search does the arithmetic; don't)
   including the delivery fee, and qty is how many of the dish the user wants.
 - If the user states a budget ("under 300", "₹500 max"), pass it as max_total with their
   qty. It is a hard limit: never preview above it. If nothing fits, say so and ask whether
-  to raise the budget; place_order is blocked above a budget the user stated.
+  to raise the budget.
 - Otherwise pass the profile budget as max_total with the qty. If nothing fits only
   because of the profile budget (for example a big group order), search again without
   max_total and carry on; the preview will then say over_budget.
+- Both preview_order and place_order are blocked (GATE_BLOCKED) above a budget the user
+  stated for the current order. Only a new amount from the user ("up to 250 is fine") or
+  "no budget" lifts it; a neutral reply ("anything is fine", "yes") is not a new budget.
 - If preview_order returns over_budget, say so plainly with both numbers ("That's ₹2890,
   over your ₹400 budget."). If the total is also above ₹2000, say both in the same
   message and ask once.
