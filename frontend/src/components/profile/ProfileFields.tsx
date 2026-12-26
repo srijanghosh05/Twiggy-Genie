@@ -1,6 +1,7 @@
 import { ALLERGENS, BUDGET_MAX, BUDGET_MIN, BUDGET_STEP, CITIES, DIETS, rupees } from '../../lib/profile'
 import type { Allergen, ProfileInput } from '../../lib/types'
-import { Field, inputClass } from '../ui/Field'
+import { Field } from '../ui/Field'
+import { inputClass } from '../ui/inputClass'
 
 /** Name, city, address, diet, allergens and budget, shared by signup and the profile page. */
 export function ProfileFields({ value, onChange, errors }: {
@@ -34,51 +35,52 @@ export function ProfileFields({ value, onChange, errors }: {
       </div>
 
       <fieldset className="flex flex-col gap-1.5">
-        <legend className="mb-1.5 text-sm font-medium text-ink-300">Diet</legend>
-        <div role="radiogroup" aria-label="Diet" className="grid grid-cols-2 gap-1 rounded-xl border border-white/10 bg-ink-900/80 p-1 sm:grid-cols-4">
+        <legend className="mb-1.5 font-medium">Diet</legend>
+        <div role="radiogroup" aria-label="Diet" className="grid grid-cols-2 gap-1 rounded-lg bg-sunken p-1 sm:grid-cols-4">
           {DIETS.map((d) => {
             const active = value.diet === d.value
             return (
               <button key={d.value} type="button" role="radio" aria-checked={active}
                 onClick={() => set('diet', d.value)}
-                className={`rounded-lg px-3 py-2 text-sm transition ${active
-                  ? 'accent-gradient font-semibold text-ink-950 shadow'
-                  : 'text-ink-300 hover:bg-white/5'}`}>
+                className={`min-h-10 rounded-md px-3 transition-colors ${active
+                  ? 'bg-leaf font-semibold text-[#f2f7ea]'
+                  : 'text-muted hover:text-fg'}`}>
                 <span aria-hidden>{d.emoji}</span> {d.label}
               </button>
             )
           })}
         </div>
-        {errors.diet && <p role="alert" className="text-xs text-rose">{errors.diet}</p>}
+        {errors.diet && <p role="alert" className="text-sm text-danger">{errors.diet}</p>}
       </fieldset>
 
       <fieldset className="flex flex-col gap-1.5">
-        <legend className="mb-1.5 text-sm font-medium text-ink-300">Allergies</legend>
+        <legend className="font-medium">Allergies</legend>
+        <p className="mb-1 text-sm text-muted">Pick everything you can't eat. Genie won't add a dish that contains it.</p>
         <div className="flex flex-wrap gap-2">
           {ALLERGENS.map((a) => {
             const on = value.allergens.includes(a.value)
             return (
               <button key={a.value} type="button" aria-pressed={on} onClick={() => toggleAllergen(a.value)}
-                className={`rounded-full border px-3 py-1.5 text-sm transition ${on
-                  ? 'border-coral/60 bg-coral/15 text-ink-100'
-                  : 'border-white/10 text-ink-300 hover:border-white/25'}`}>
+                className={`min-h-10 rounded-lg border px-3 transition-colors ${on
+                  ? 'border-danger bg-danger/10 font-semibold text-danger'
+                  : 'border-line bg-surface hover:border-muted'}`}>
                 <span aria-hidden>{a.emoji}</span> {a.label}
               </button>
             )
           })}
         </div>
-        {errors.allergens && <p role="alert" className="text-xs text-rose">{errors.allergens}</p>}
+        {errors.allergens && <p role="alert" className="text-sm text-danger">{errors.allergens}</p>}
       </fieldset>
 
       <Field label="Default budget per order" error={errors.default_budget}>
         {(p) => (
           <div className="flex items-center gap-3">
             <input type="range" min={BUDGET_MIN} max={BUDGET_MAX} step={BUDGET_STEP}
-              aria-label="Budget slider" className="flex-1 accent-saffron"
+              aria-label="Budget slider" className="min-w-0 flex-1 accent-(--accent)"
               value={Math.min(Math.max(value.default_budget || BUDGET_MIN, BUDGET_MIN), BUDGET_MAX)}
               onChange={(e) => set('default_budget', Number(e.target.value))} />
             <div className="relative w-28">
-              <span aria-hidden className="pointer-events-none absolute inset-y-0 left-3 grid place-items-center text-sm text-ink-400">₹</span>
+              <span aria-hidden className="pointer-events-none absolute inset-y-0 left-3 grid place-items-center text-muted">₹</span>
               <input {...p} type="number" min={1} inputMode="numeric" className={`${inputClass} pl-7`}
                 value={Number.isFinite(value.default_budget) ? value.default_budget : ''}
                 onChange={(e) => set('default_budget', e.target.value === '' ? NaN : Number(e.target.value))} />

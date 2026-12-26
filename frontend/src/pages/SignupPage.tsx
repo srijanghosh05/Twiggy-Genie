@@ -3,13 +3,16 @@ import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
 import { ProfileFields } from '../components/profile/ProfileFields'
 import { Button } from '../components/ui/Button'
-import { Field, inputClass } from '../components/ui/Field'
+import { Field, PasswordInput } from '../components/ui/Field'
+import { inputClass } from '../components/ui/inputClass'
+import { usePageTitle } from '../hooks/usePageTitle'
 import { ApiError } from '../lib/api'
 import type { ProfileInput } from '../lib/types'
 import { AuthLayout, FormError } from './AuthLayout'
 import { checkProfile } from './profileForm'
 
 export function SignupPage() {
+  usePageTitle('Create an account')
   const { user, signup } = useAuth()
   const navigate = useNavigate()
   const [email, setEmail] = useState('')
@@ -45,7 +48,7 @@ export function SignupPage() {
   }
 
   return (
-    <AuthLayout title="Create your account ✨" subtitle="Genie uses your diet, allergies and budget on every order.">
+    <AuthLayout title="Create your account" subtitle="Genie uses your diet, allergies and budget on every order.">
       <form onSubmit={submit} className="flex flex-col gap-5" noValidate>
         <FormError message={formError} />
         <div className="grid gap-5 sm:grid-cols-2">
@@ -54,14 +57,14 @@ export function SignupPage() {
               onChange={(e) => setEmail(e.target.value)} />}
           </Field>
           <Field label="Password" error={errors.password} hint="At least 8 characters">
-            {(p) => <input {...p} type="password" autoComplete="new-password" className={inputClass} value={password}
+            {(p) => <PasswordInput {...p} autoComplete="new-password" value={password}
               onChange={(e) => setPassword(e.target.value)} />}
           </Field>
         </div>
         <ProfileFields value={profile} onChange={setProfile} errors={errors} />
         <Button type="submit" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}</Button>
-        <p className="text-center text-sm text-ink-400">
-          Already have an account? <Link to="/login" className="font-medium text-saffron hover:underline">Log in</Link>
+        <p className="text-muted">
+          Already have an account? <Link to="/login" className="font-semibold text-accent underline underline-offset-2">Log in</Link>
         </p>
       </form>
     </AuthLayout>

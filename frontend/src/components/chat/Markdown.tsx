@@ -14,8 +14,8 @@ function inline(text: string, keyBase: string): ReactNode[] {
     if (m.index > last) out.push(text.slice(last, m.index))
     const tok = m[0]
     const key = `${keyBase}-${i++}`
-    if (tok.startsWith('**')) out.push(<strong key={key} className="font-semibold text-ink-100">{tok.slice(2, -2)}</strong>)
-    else if (tok.startsWith('`')) out.push(<code key={key} className="rounded bg-white/5 px-1 text-[0.9em]">{tok.slice(1, -1)}</code>)
+    if (tok.startsWith('**')) out.push(<strong key={key} className="font-semibold">{tok.slice(2, -2)}</strong>)
+    else if (tok.startsWith('`')) out.push(<code key={key} className="rounded bg-sunken px-1">{tok.slice(1, -1)}</code>)
     else out.push(<em key={key}>{tok.slice(1, -1)}</em>)
     last = m.index + tok.length
   }
@@ -29,7 +29,7 @@ export function Markdown({ text, caret = false }: { text: string; caret?: boolea
   let list: { ordered: boolean; items: string[] } | null = null
   let para: string[] = []
 
-  const caretEl = <span aria-hidden className="ml-0.5 inline-block h-4 w-2 translate-y-0.5 animate-caret rounded-sm bg-saffron" />
+  const caretEl = <span aria-hidden className="ml-0.5 inline-block h-4 w-2 translate-y-0.5 animate-caret rounded-sm bg-accent" />
   let caretPlaced = false
   const flushPara = (end = false) => {
     if (para.length) {
@@ -46,7 +46,7 @@ export function Markdown({ text, caret = false }: { text: string; caret?: boolea
       const items = list.items.map((it, i) => <li key={i}>{inline(it, `${k}-${i}`)}</li>)
       blocks.push(list.ordered
         ? <ol key={k} className="list-decimal space-y-1 pl-5">{items}</ol>
-        : <ul key={k} className="list-disc space-y-1 pl-5 marker:text-saffron/70">{items}</ul>)
+        : <ul key={k} className="list-disc space-y-1 pl-5 marker:text-muted">{items}</ul>)
       list = null
     }
   }

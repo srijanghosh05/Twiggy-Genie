@@ -65,12 +65,12 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ st
   }
 
   return (
-    <div className="glass flex items-end gap-1.5 rounded-2xl p-1.5 shadow-xl shadow-black/30 transition focus-within:border-saffron/50 focus-within:ring-2 focus-within:ring-saffron/20">
+    <div className="flex items-end gap-1 rounded-xl border border-line bg-surface p-1.5 shadow-md shadow-black/5 transition-colors focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/25">
       {dictation.supported && (
         <button type="button" onClick={mic} disabled={streaming}
           aria-label={dictation.listening ? 'Stop voice input' : 'Speak your message'} aria-pressed={dictation.listening}
-          className={`grid size-10 shrink-0 place-items-center rounded-xl transition disabled:opacity-40 ${
-            dictation.listening ? 'bg-coral/20 text-coral motion-safe:animate-pulse' : 'text-ink-400 hover:bg-white/5 hover:text-ink-100'}`}>
+          className={`grid size-11 shrink-0 place-items-center rounded-lg transition-colors disabled:opacity-40 ${
+            dictation.listening ? 'animate-bob bg-danger/15 text-danger' : 'text-muted hover:bg-sunken hover:text-fg'}`}>
           {dictation.listening ? <MicOff size={18} /> : <Mic size={18} />}
         </button>
       )}
@@ -83,26 +83,26 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ st
         onKeyDown={onKey}
         disabled={streaming}
         aria-label="Message Genie"
-        placeholder={streaming ? 'Genie is working…' : dictation.listening ? 'Listening…' : 'Ask Genie for food…'}
-        className="max-h-[200px] min-h-10 flex-1 resize-none bg-transparent px-2 py-2.5 text-[15px] text-ink-100 outline-none placeholder:text-ink-400 disabled:opacity-60"
+        placeholder={streaming ? 'Genie is working' : dictation.listening ? 'Listening' : 'Ask for food'}
+        className="max-h-[200px] min-h-11 min-w-0 flex-1 resize-none bg-transparent px-2.5 py-2.5 text-lg leading-6 outline-none placeholder:text-muted disabled:opacity-60"
         style={{ outline: 'none' }}
       />
       {speaker.supported && (
         <button type="button" onClick={speaker.toggle} aria-pressed={speaker.enabled}
           aria-label={speaker.enabled ? 'Stop reading replies aloud' : 'Read replies aloud'}
-          className={`grid size-10 shrink-0 place-items-center rounded-xl transition ${
-            speaker.enabled ? 'text-saffron hover:bg-white/5' : 'text-ink-400 hover:bg-white/5 hover:text-ink-100'}`}>
+          className={`grid size-11 shrink-0 place-items-center rounded-lg transition-colors ${
+            speaker.enabled ? 'text-accent hover:bg-sunken' : 'text-muted hover:bg-sunken hover:text-fg'}`}>
           {speaker.enabled ? <Volume2 size={18} /> : <VolumeX size={18} />}
         </button>
       )}
       {streaming ? (
         <button type="button" onClick={onStop} aria-label="Stop"
-          className="grid size-10 shrink-0 place-items-center rounded-xl bg-ink-700 text-ink-100 hover:bg-ink-600">
+          className="grid size-11 shrink-0 place-items-center rounded-lg bg-sunken text-fg transition-colors hover:bg-line">
           <Square size={15} fill="currentColor" />
         </button>
       ) : (
         <button type="button" onClick={send} disabled={!text.trim()} aria-label="Send"
-          className="accent-gradient grid size-10 shrink-0 place-items-center rounded-xl text-ink-950 transition hover:brightness-110 disabled:opacity-40 disabled:grayscale">
+          className="grid size-11 shrink-0 place-items-center rounded-lg bg-turmeric text-[#231a00] transition active:scale-90 hover:bg-[#ffc63a] disabled:bg-sunken disabled:text-muted">
           <SendHorizontal size={18} />
         </button>
       )}

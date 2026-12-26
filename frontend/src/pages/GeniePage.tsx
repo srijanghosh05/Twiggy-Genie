@@ -1,4 +1,4 @@
-import { Menu, ShoppingCart, X } from 'lucide-react'
+import { ArrowDown, Menu, ShoppingCart } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useMatch, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/AuthContext'
@@ -7,13 +7,17 @@ import { Composer, type ComposerHandle } from '../components/chat/Composer'
 import { EmptyChat } from '../components/chat/EmptyChat'
 import { MessageView } from '../components/chat/MessageView'
 import { Sidebar } from '../components/layout/Sidebar'
+import { Bump } from '../components/ui/Bump'
+import { Button } from '../components/ui/Button'
 import { Logo } from '../components/ui/Logo'
+import { Sheet } from '../components/ui/Sheet'
 import { Spinner } from '../components/ui/Spinner'
 import { useCart } from '../hooks/useCart'
+import { usePageTitle } from '../hooks/usePageTitle'
 import { useSpeaker } from '../hooks/useSpeech'
 import { ApiError } from '../lib/api'
 import {
-  activePreview, applyEvent, assistantMessage, endInterrupted, fromHistory, plainText, userMessage,
+  activePreview, applyEvent, assistantMessage, endInterrupted, fromHistory, orderedPreviews, plainText, userMessage,
   type AssistantMessage, type ChatMessage,
 } from '../lib/chat'
 import { genieApi } from '../lib/genieApi'
@@ -37,7 +41,10 @@ export function GeniePage() {
   const [convError, setConvError] = useState<string | null>(null)
   const [menuOpen, setMenuOpen] = useState(false)
   const [cartOpen, setCartOpen] = useState(false)
+  const [atBottom, setAtBottom] = useState(true) // else offer "Latest message"
   const [hour] = useState(() => new Date().getHours())
+
+  usePageTitle(conversations?.find((c) => c.id === conversationId)?.title)
 
   const abortRef = useRef<AbortController | null>(null)
   const streamingRef = useRef(false)
@@ -149,6 +156,7 @@ export function GeniePage() {
   }, [navigate])
 
   const active = activePreview(messages)
+  const ordered = orderedPreviews(messages)
   const onQty = async (dishId: string, qty: number) => {
     const ok = qty <= 0 ? await cart.remove(dishId) : await cart.setQty(dishId, qty)
     if (ok && active) setCartEdited(true)
@@ -160,23 +168,30 @@ export function GeniePage() {
   // Keep the newest message in view, unless the user scrolled up to read.
   const scroller = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const lastTop = useRef(0)
   useEffect(() => {
     const el = scroller.current
     if (el && stick.current) el.scrollTop = el.scrollHeight
   }, [messages])
-
-  // Escape closes the mobile menu and cart sheet.
+  // Cards load after their message (an order's status, say) and push the end down: follow it.
+  const thread = useRef<HTMLDivElement>(null)
+  const hasThread = messages.length > 0 && !loading
   useEffect(() => {
-    if (!menuOpen && !cartOpen) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMenuOpen(false)
-        setCartOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [menuOpen, cartOpen])
+    if (!hasThread || !thread.current || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      const el = scroller.current
+      if (el && stick.current) el.scrollTop = el.scrollHeight
+    })
+    ro.observe(thread.current)
+    return () => ro.disconnect()
+  }, [hasThread])
+
+  const toLatest = useCallback(() => {
+    const el = scroller.current
+    if (!el) return
+    stick.current = true
+    el.scrollTop = el.scrollHeight
+  }, [])
 
   if (!user) return null
   const cartCount = cart.cart?.items.reduce((s, i) => s + i.qty, 0) ?? 0
@@ -199,86 +214,75 @@ export function GeniePage() {
   )
 
   return (
-    <div className="grid h-dvh lg:grid-cols-[256px_minmax(0,1fr)_320px]">
-      <aside className="hidden border-r border-white/5 bg-ink-900/60 lg:block">{sidebar()}</aside>
+    <div className="grid h-dvh lg:grid-cols-[264px_minmax(0,1fr)_320px] xl:grid-cols-[280px_minmax(0,1fr)_352px]">
+      <aside className="on-leaf hidden min-h-0 bg-leaf lg:block">{sidebar()}</aside>
 
       <main className="flex min-h-0 min-w-0 flex-col">
-        <header className="flex items-center justify-between border-b border-white/5 px-3 py-2 lg:hidden">
+        <header className="on-leaf flex items-center justify-between bg-leaf px-2 py-1.5 lg:hidden">
           <button type="button" onClick={() => setMenuOpen(true)} aria-label="Open menu"
-            className="grid size-10 place-items-center rounded-xl text-ink-300 hover:bg-white/5"><Menu size={20} /></button>
+            className="grid size-11 place-items-center rounded-lg hover:bg-sunken"><Menu size={22} aria-hidden /></button>
           <Link to="/"><Logo /></Link>
-          <span className="size-10" />
+          <button type="button" onClick={() => setCartOpen(true)} aria-label={`Open cart, ${cartCount} items`}
+            className="relative grid size-11 place-items-center rounded-lg hover:bg-sunken">
+            <ShoppingCart size={22} aria-hidden />
+            {cartCount > 0 && (
+              <span className="absolute right-0 top-0 grid h-5 min-w-5 place-items-center rounded-full bg-turmeric px-1 text-sm font-bold leading-none text-[#231a00]">
+                <Bump value={cartCount} />
+              </span>
+            )}
+          </button>
         </header>
 
-        <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto"
-          onScroll={(e) => {
-            const el = e.currentTarget
-            stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120
-          }}>
-          {loading && <div className="grid h-full place-items-center"><Spinner label="Loading chat" /></div>}
-          {loadError && (
-            <div className="grid h-full place-items-center px-4 text-center">
-              <div className="space-y-3">
-                <p className="text-rose">{loadError}</p>
-                <button type="button" onClick={newChat} className="rounded-xl border border-white/10 px-3 py-2 text-sm hover:bg-white/5">
-                  ✨ Start a new chat
-                </button>
+        <div className="relative min-h-0 flex-1">
+          <div ref={scroller} className="h-full overflow-y-auto overflow-x-clip"
+            onScroll={(e) => {
+              const el = e.currentTarget
+              // Only scrolling up lets go: new content also grows the gap below, without the user moving.
+              if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) stick.current = true
+              else if (el.scrollTop < lastTop.current) stick.current = false
+              lastTop.current = el.scrollTop
+              setAtBottom(stick.current)
+            }}>
+            {loading && <div className="grid h-full place-items-center"><Spinner label="Loading chat" /></div>}
+            {loadError && (
+              <div className="mx-auto max-w-3xl space-y-4 px-4 py-10">
+                <p className="text-lg text-danger">{loadError}</p>
+                <Button variant="outline" onClick={newChat}>Start a new chat</Button>
               </div>
-            </div>
-          )}
-          {!loading && !loadError && messages.length === 0 && <EmptyChat user={user} onPick={send} hour={hour} />}
-          {!loading && !loadError && messages.length > 0 && (
-            <div className="mx-auto max-w-3xl space-y-6 px-4 py-6" aria-live="polite">
-              {messages.map((m, i) => (
-                <MessageView key={m.key} message={m} activePreviewKey={active?.key ?? null}
-                  previewStale={cartEdited} busy={streaming}
-                  onConfirm={() => send('yes')} onChange={() => composer.current?.focus()}
-                  onRetry={i === lastIdx && !streaming && retryText(i) ? () => send(retryText(i)!) : undefined} />
-              ))}
-            </div>
+            )}
+            {!loading && !loadError && messages.length === 0 && <EmptyChat user={user} onPick={send} hour={hour} />}
+            {!loading && !loadError && messages.length > 0 && (
+              <div ref={thread} className="mx-auto max-w-3xl space-y-7 px-4 py-7" aria-live="polite">
+                {messages.map((m, i) => (
+                  <MessageView key={m.key} message={m} activePreviewKey={active?.key ?? null}
+                    previewStale={cartEdited} orderedPreviews={ordered} busy={streaming}
+                    onConfirm={() => send('yes')} onChange={() => composer.current?.focus()}
+                    onRetry={i === lastIdx && !streaming && retryText(i) ? () => send(retryText(i)!) : undefined} />
+                ))}
+              </div>
+            )}
+          </div>
+          {!atBottom && messages.length > 0 && (
+            <button type="button" onClick={toLatest}
+              className="absolute bottom-2 left-1/2 inline-flex animate-appear min-h-9 -translate-x-1/2 items-center gap-1.5 rounded-full border border-line bg-surface px-3.5 text-sm font-medium shadow-md hover:bg-sunken">
+              <ArrowDown size={15} aria-hidden /> Latest message
+            </button>
           )}
         </div>
 
-        <div className="mx-auto w-full max-w-3xl px-3 pb-3 pt-1 sm:px-4 sm:pb-4">
+        <div className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-1 sm:px-4">
           <Composer ref={composer} streaming={streaming} onSend={send} onStop={stop} speaker={speaker} />
-          <p className="mt-1.5 text-center text-[11px] text-ink-400">
-            Genie checks your diet and allergies in code and always asks before ordering.
+          <p className="mt-2 px-1 text-center text-sm leading-tight text-muted">
+            Genie checks every dish against your diet and allergies, and always asks before ordering.
           </p>
         </div>
       </main>
 
-      <aside className="hidden min-h-0 border-l border-white/5 bg-ink-900/60 lg:block">{panel}</aside>
+      <aside className="hidden min-h-0 border-l border-line lg:block">{panel}</aside>
 
-      {/* Mobile: cart button + bottom sheet */}
-      <button type="button" onClick={() => setCartOpen(true)} aria-label={`Open cart, ${cartCount} items`}
-        className="accent-gradient fixed bottom-28 right-4 z-30 grid size-14 place-items-center rounded-full text-ink-950 shadow-xl shadow-coral/20 lg:hidden">
-        <ShoppingCart size={22} />
-        {cartCount > 0 && (
-          <span className="absolute -right-1 -top-1 grid min-w-6 place-items-center rounded-full bg-ink-950 px-1.5 py-0.5 text-xs font-semibold text-ink-100 ring-2 ring-coral">
-            {cartCount}
-          </span>
-        )}
-      </button>
-      {cartOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Cart">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setCartOpen(false)} />
-          <div className="absolute inset-x-0 bottom-0 max-h-[85dvh] animate-rise overflow-y-auto rounded-t-3xl border-t border-white/10 bg-ink-900">
-            <div className="flex justify-end px-3 pt-3">
-              <button type="button" onClick={() => setCartOpen(false)} aria-label="Close cart"
-                className="grid size-9 place-items-center rounded-xl text-ink-300 hover:bg-white/5"><X size={18} /></button>
-            </div>
-            {panel}
-          </div>
-        </div>
-      )}
-      {menuOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Menu">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setMenuOpen(false)} />
-          <div className="absolute inset-y-0 left-0 w-72 max-w-[85vw] animate-rise border-r border-white/10 bg-ink-900">
-            {sidebar(() => setMenuOpen(false))}
-          </div>
-        </div>
-      )}
+      {/* Phone: the cart and the menu open over the chat. */}
+      {cartOpen && <Sheet label="Cart" side="bottom" onClose={() => setCartOpen(false)}>{panel}</Sheet>}
+      {menuOpen && <Sheet label="Menu" side="left" onClose={() => setMenuOpen(false)}>{sidebar(() => setMenuOpen(false))}</Sheet>}
     </div>
   )
 }

@@ -1,11 +1,19 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="description" content="Order food by asking. Genie follows your diet, allergies and budget, and never orders without your yes." />
+    <meta name="theme-color" content="#0d4632" />
     <title>Twiggy Genie</title>
+    <script>
+      // Set the theme before the first paint. Same rule as src/lib/theme.ts.
+      try {
+        var t = localStorage.getItem('twiggy.theme')
+        if (t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches) document.documentElement.classList.add('dark')
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

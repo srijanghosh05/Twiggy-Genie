@@ -26,19 +26,19 @@ export function CancelOrder({ status, cancel, cancelling }: {
   if (!confirming) {
     return (
       <button type="button" onClick={() => setConfirming(true)}
-        className="rounded-lg border border-white/10 px-2.5 py-1 text-xs text-ink-300 hover:border-rose/40 hover:text-rose">
+        className="min-h-9 rounded-lg border border-line px-3 text-muted transition-colors hover:border-danger/50 hover:text-danger">
         Cancel order
       </button>
     )
   }
   return (
-    <span className="flex items-center gap-2">
-      <span className="text-xs text-ink-400">Cancel this order?</span>
+    <span className="flex flex-wrap items-center gap-2">
+      <span className="text-muted">Cancel this order?</span>
       <button type="button" onClick={doCancel} disabled={cancelling}
-        className="rounded-lg border border-rose/40 bg-rose/10 px-2.5 py-1 text-xs text-rose hover:bg-rose/20 disabled:opacity-50">
+        className="min-h-9 rounded-lg border border-danger/50 px-3 font-semibold text-danger transition-colors hover:bg-danger/10 disabled:opacity-50">
         Yes, cancel
       </button>
-      <button type="button" onClick={() => setConfirming(false)} className="rounded-lg px-2.5 py-1 text-xs text-ink-300 hover:bg-white/5">
+      <button type="button" onClick={() => setConfirming(false)} className="min-h-9 rounded-lg px-3 text-fg transition-colors hover:bg-sunken">
         Keep it
       </button>
     </span>

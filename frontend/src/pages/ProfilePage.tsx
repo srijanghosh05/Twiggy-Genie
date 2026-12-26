@@ -4,6 +4,7 @@ import { PageShell } from '../components/layout/PageShell'
 import { ProfileFields } from '../components/profile/ProfileFields'
 import { Button } from '../components/ui/Button'
 import { useToast } from '../components/ui/Toast'
+import { usePageTitle } from '../hooks/usePageTitle'
 import { ApiError } from '../lib/api'
 import { profileSummary } from '../lib/profile'
 import type { ProfileInput, User } from '../lib/types'
@@ -16,6 +17,7 @@ const toInput = (u: User): ProfileInput => ({
 })
 
 export function ProfilePage() {
+  usePageTitle('Your profile')
   const { user, updateProfile } = useAuth()
   const toast = useToast()
   const [form, setForm] = useState<ProfileInput>(() => toInput(user!))
@@ -46,13 +48,14 @@ export function ProfilePage() {
 
   return (
     <PageShell>
-      <div className="glass animate-rise rounded-3xl p-6 sm:p-8">
-        <h1 className="text-2xl font-semibold tracking-tight">Your profile</h1>
-        <p className="mt-1 text-sm text-ink-400">{profileSummary(user!)}{user!.email ? ` · ${user!.email}` : ''}</p>
-        <form onSubmit={submit} className="mt-6 flex flex-col gap-5" noValidate>
+      <div className="max-w-xl">
+        <h1 className="text-4xl font-bold leading-tight font-stretch-semi-condensed">Your profile</h1>
+        <p className="mt-1 text-muted">{profileSummary(user!)}</p>
+        {user!.email && <p className="text-muted">Signed in as {user!.email}</p>}
+        <form onSubmit={submit} className="mt-7 flex flex-col gap-5" noValidate>
           <FormError message={formError} />
           <ProfileFields value={form} onChange={setForm} errors={errors} />
-          <div className="flex justify-end">
+          <div>
             <Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</Button>
           </div>
         </form>

@@ -3,6 +3,8 @@ import { budgetTone } from '../../lib/format'
 import type { Cart } from '../../lib/genieTypes'
 import { rupees } from '../../lib/profile'
 import { Spinner } from '../ui/Spinner'
+import { Bump } from '../ui/Bump'
+import { Totals } from '../ui/Totals'
 
 interface Props {
   cart: Cart | null
@@ -18,89 +20,75 @@ interface Props {
   onRemove: (dishId: string) => void
 }
 
-const BAR = { ok: 'bg-mint', near: 'bg-amber', over: 'bg-rose' }
-const TEXT = { ok: 'text-mint', near: 'text-amber', over: 'text-rose' }
+const BAR = { ok: 'bg-ok', near: 'bg-turmeric', over: 'bg-danger' }
+const TEXT = { ok: 'text-muted', near: 'text-warn', over: 'font-semibold text-danger' }
+const step = 'grid size-9 place-items-center transition hover:bg-sunken active:scale-90 disabled:opacity-40'
 
 export function CartPanel({ cart, error, budget, busy, locked, changedNote, onQty, onRemove }: Props) {
   const count = cart?.items.reduce((s, i) => s + i.qty, 0) ?? 0
   return (
-    <section aria-label="Cart" className="flex h-full flex-col gap-3 p-4">
-      <header className="flex items-baseline justify-between">
-        <h2 className="font-semibold">🛒 Your cart</h2>
-        {count > 0 && <span className="text-xs text-ink-400">{count} item{count === 1 ? '' : 's'}</span>}
+    <section aria-label="Cart" className="flex h-full flex-col gap-4 p-5">
+      <header>
+        <h2 className="text-xl font-bold leading-tight">
+          Your cart{count > 0 && <span className="font-normal text-muted"> ({count} item{count === 1 ? '' : 's'})</span>}
+        </h2>
+        {cart?.restaurant && cart.items.length > 0 && (
+          <p className="text-muted">
+            from {cart.restaurant.name}
+            {!cart.restaurant.is_open && <span className="text-danger"> (closed now)</span>}
+          </p>
+        )}
       </header>
 
       {!cart && !error && <Spinner label="Loading cart" />}
-      {error && !cart && <p className="text-sm text-rose">{error}</p>}
+      {error && !cart && <p className="text-danger">{error}</p>}
       {cart && cart.items.length === 0 && (
-        <div className="grid flex-1 place-items-center text-center text-sm text-ink-400">
-          <div>
-            <div aria-hidden className="mb-2 text-3xl opacity-60">🍽️</div>
-            Your cart is empty.<br />Ask Genie to find something tasty.
-          </div>
-        </div>
+        <p className="text-muted">Your cart is empty. Ask Genie to find something tasty and it will show up here.</p>
       )}
 
       {cart && cart.items.length > 0 && (
         <>
-          {cart.restaurant && (
-            <div className="text-sm text-ink-300">
-              from <span className="font-medium text-ink-100">{cart.restaurant.name}</span>
-              {!cart.restaurant.is_open && <span className="ml-1 text-rose">(closed now)</span>}
-            </div>
-          )}
-          <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+          <ul className="-mr-2 min-h-0 flex-1 divide-y divide-line overflow-y-auto pr-2">
             {cart.items.map((it) => {
               const disabled = locked || busy !== null
               return (
-                <li key={it.dish_id} className="rounded-xl border border-white/5 bg-white/[0.02] p-2.5">
-                  <div className="flex justify-between gap-2 text-sm">
-                    <span className="min-w-0 break-words">{it.name}</span>
-                    <span className="shrink-0 tabular-nums text-ink-300">{rupees(it.line_total)}</span>
+                <li key={it.dish_id} className="animate-send py-3 first:pt-0">
+                  <div className="flex justify-between gap-3 leading-snug">
+                    <span className="min-w-0 break-words font-medium">{it.name}</span>
+                    <span className="shrink-0 tabular-nums"><Bump value={rupees(it.line_total)} /></span>
                   </div>
-                  <div className="mt-2 flex items-center justify-between">
-                    <div className="flex items-center gap-1" role="group" aria-label={`Quantity of ${it.name}`}>
+                  <div className="mt-2 flex items-center gap-3">
+                    <div className="flex items-center overflow-hidden rounded-lg border border-line bg-surface" role="group" aria-label={`Quantity of ${it.name}`}>
                       <button type="button" disabled={disabled} onClick={() => onQty(it.dish_id, it.qty - 1)}
-                        aria-label={`One less ${it.name}`}
-                        className="grid size-7 place-items-center rounded-lg border border-white/10 hover:bg-white/5 disabled:opacity-40">
-                        <Minus size={13} />
+                        aria-label={`One less ${it.name}`} className={step}>
+                        <Minus size={15} aria-hidden />
                       </button>
-                      <span className="w-7 text-center text-sm tabular-nums" aria-live="polite">{busy === it.dish_id ? '…' : it.qty}</span>
+                      <span className="w-7 text-center font-semibold tabular-nums" aria-live="polite">{busy === it.dish_id ? '…' : <Bump value={it.qty} />}</span>
                       <button type="button" disabled={disabled} onClick={() => onQty(it.dish_id, it.qty + 1)}
-                        aria-label={`One more ${it.name}`}
-                        className="grid size-7 place-items-center rounded-lg border border-white/10 hover:bg-white/5 disabled:opacity-40">
-                        <Plus size={13} />
+                        aria-label={`One more ${it.name}`} className={step}>
+                        <Plus size={15} aria-hidden />
                       </button>
                     </div>
-                    <span className="flex items-center gap-2">
-                      <span className="text-xs text-ink-400">{rupees(it.unit_price)} each</span>
-                      <button type="button" disabled={disabled} onClick={() => onRemove(it.dish_id)}
-                        aria-label={`Remove ${it.name}`}
-                        className="grid size-7 place-items-center rounded-lg text-ink-400 hover:bg-rose/10 hover:text-rose disabled:opacity-40">
-                        <Trash2 size={14} />
-                      </button>
-                    </span>
+                    {it.qty > 1 && <span className="text-sm text-muted">{rupees(it.unit_price)} each</span>}
+                    <button type="button" disabled={disabled} onClick={() => onRemove(it.dish_id)}
+                      aria-label={`Remove ${it.name}`}
+                      className="ml-auto grid size-9 place-items-center rounded-lg text-muted transition-colors hover:bg-danger/10 hover:text-danger disabled:opacity-40">
+                      <Trash2 size={16} aria-hidden />
+                    </button>
                   </div>
                 </li>
               )
             })}
           </ul>
 
-          <dl className="space-y-1 border-t border-white/5 pt-3 text-sm">
-            <div className="flex justify-between text-ink-400"><dt>Subtotal</dt><dd className="tabular-nums">{rupees(cart.subtotal)}</dd></div>
-            <div className="flex justify-between text-ink-400"><dt>Delivery fee</dt><dd className="tabular-nums">{rupees(cart.delivery_fee)}</dd></div>
-            <div className="flex justify-between text-base font-semibold"><dt>Total</dt><dd className="tabular-nums">{rupees(cart.total)}</dd></div>
-            {cart.eta_minutes != null && (
-              <div className="flex justify-between text-ink-400"><dt>ETA</dt><dd>🕒 {cart.eta_minutes} min</dd></div>
-            )}
-          </dl>
-
+          <Totals subtotal={cart.subtotal} deliveryFee={cart.delivery_fee} total={cart.total} className="border-t border-line pt-3" />
           <BudgetBar total={cart.total} budget={budget} />
-          {locked && <p className="text-xs text-ink-400">Genie is working… you can edit the cart when it's done.</p>}
+          {cart.eta_minutes != null && <p className="text-muted">Arrives in about {cart.eta_minutes} min</p>}
+          {locked && <p className="text-sm text-muted">Genie is working. You can edit the cart when it's done.</p>}
         </>
       )}
       {changedNote && (
-        <p role="status" className="rounded-lg border border-amber/30 bg-amber/5 px-3 py-2 text-xs text-amber">
+        <p role="status" className="animate-pop rounded-lg bg-warn/12 px-3 py-2 text-sm text-warn">
           Cart changed. Genie will preview again before ordering.
         </p>
       )}
@@ -113,16 +101,13 @@ function BudgetBar({ total, budget }: { total: number; budget: number }) {
   const pct = Math.min(100, (total / Math.max(1, budget)) * 100)
   return (
     <div>
-      <div className="mb-1 flex justify-between text-xs">
-        <span className="text-ink-400">Budget</span>
-        <span className={TEXT[tone]}>
-          {rupees(total)} of {rupees(budget)}{tone === 'over' && ` · ${rupees(total - budget)} over`}
-        </span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-white/10" role="meter" aria-label="Budget used"
+      <div className="h-2 overflow-hidden rounded-full bg-sunken" role="meter" aria-label="Budget used"
         aria-valuemin={0} aria-valuemax={budget} aria-valuenow={total} data-tone={tone}>
-        <div className={`h-full rounded-full transition-all ${BAR[tone]}`} style={{ width: `${pct}%` }} />
+        <div className={`h-full rounded-full transition-[width,background-color] duration-500 ease-out ${BAR[tone]}`} style={{ width: `${pct}%` }} />
       </div>
+      <p className={`mt-1 text-sm ${TEXT[tone]}`}>
+        {tone === 'over' ? `${rupees(total - budget)} over your ${rupees(budget)} budget` : `${rupees(budget - total)} left of your ${rupees(budget)} budget`}
+      </p>
     </div>
   )
 }

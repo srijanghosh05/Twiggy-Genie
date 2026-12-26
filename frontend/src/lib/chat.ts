@@ -47,6 +47,9 @@ export type ChatMessage = UserMessage | AssistantMessage
 event. The notice replaces that text, so it isn't shown twice. */
 const LOOP_TEXT_CODES = new Set(['MODEL_UNAVAILABLE', 'TIMEOUT', 'TOOL_LIMIT'])
 
+/** Messages rebuilt from a stored chat have keys starting with this. */
+export const HISTORY_KEY = 'h-'
+
 let keySeq = 0
 export const newKey = (p: string) => `${p}-${Date.now().toString(36)}-${++keySeq}`
 
@@ -177,7 +180,7 @@ export function fromHistory(stored: StoredMessage[]): ChatMessage[] {
   let current: AssistantMessage | null = null
   const assistant = () => {
     if (!current) {
-      current = { role: 'assistant', key: `h-a-${out.length}`, blocks: [], streaming: false }
+      current = { role: 'assistant', key: `${HISTORY_KEY}a-${out.length}`, blocks: [], streaming: false }
       out.push(current)
     }
     return current
@@ -190,7 +193,7 @@ export function fromHistory(stored: StoredMessage[]): ChatMessage[] {
   for (const m of stored) {
     if (m.role === 'user') {
       current = null
-      out.push({ role: 'user', key: `h-u-${m.id}`, text: m.text ?? '' })
+      out.push({ role: 'user', key: `${HISTORY_KEY}u-${m.id}`, text: m.text ?? '' })
     } else if (m.role === 'model') {
       const notice = m.content.notice as NoticeCode | undefined
       if (notice) {
@@ -254,6 +257,23 @@ export function activePreview(messages: ChatMessage[]): { key: string; preview: 
     }
   }
   return null
+}
+
+/** Keys ("<msgKey>:<blockIndex>") of the previews an order was placed from: the latest one before each order. */
+export function orderedPreviews(messages: ChatMessage[]): Set<string> {
+  const keys = new Set<string>()
+  let latest: string | null = null
+  for (const m of messages) {
+    if (m.role !== 'assistant') continue
+    m.blocks.forEach((b, i) => {
+      if (b.kind === 'preview') latest = `${m.key}:${i}`
+      else if (b.kind === 'order' && latest) {
+        keys.add(latest)
+        latest = null
+      }
+    })
+  }
+  return keys
 }
 
 /** Plain text of an assistant message (for speech). */

@@ -26,10 +26,10 @@ To use another backend address: `BACKEND_URL=http://localhost:8100 npm run dev`.
   allergens and default budget. Edit them any time; Genie uses the new profile from your next message.
   Server validation errors appear next to the right field.
 - **Streaming chat** with Genie, with a blinking caret while it writes and a Stop button.
-- **Visible tool calls**: a chip per tool (🔍 search, 📋 menu, ➕ add, 🛒 cart, 🧾 preview, ✅ order,
-  📍 track, ❌ cancel) with ✓ or ✗ and the error code; click one for its arguments and result.
-- **Preview card** before every order: items, total, ETA, an over-budget warning and a "High value"
-  badge above ₹2000. "✅ Yes, place it" confirms and "✏️ Change something" takes you to the input.
+- **Visible tool calls**: a chip per tool (search, menu, add, cart, preview, order, track,
+  cancel) with a short result, or the error code if it failed; click one for its arguments.
+- **Preview bill** before every order, printed as a paper bill: items, total, ETA, address, an
+  over-budget warning and a "High value" badge above ₹2000. "✅ Yes, place it" confirms and "✏️ Change something" takes you to the input.
 - **Live order tracking** in the chat: Placed → Accepted → Preparing → On the way → Delivered,
   with the ETA and a Cancel button while the order can still be cancelled.
 - **Cart panel**: change quantities or remove items, subtotal, ₹30 delivery fee, total, ETA and a
@@ -39,9 +39,23 @@ To use another backend address: `BACKEND_URL=http://localhost:8100 npm run dev`.
 - **Notices** when Genie needs your clear yes, the AI is busy, a turn timed out or took too many steps.
 - **Voice**: 🎤 dictation (Indian English) and 🔊 read-aloud, where the browser supports them.
 - **Per-reply details**: tools used, time and cost behind "Show details".
-- **Phone layout**: the sidebar becomes a menu and the cart a floating button with a bottom sheet.
+- **Phone layout**: the sidebar becomes a menu, and the cart a button in the top bar that opens a bottom sheet.
+- **Light and dark themes**: follows the device until you pick one with the sun/moon button; the pick is remembered.
 - Keyboard friendly (Enter sends, Shift+Enter adds a line, visible focus rings), and animations
   respect "reduce motion".
+
+## Look
+
+A meal served on a banana leaf: leaf green panels, turmeric yellow for the main action, and order
+previews printed as a paper bill. One typeface, Anek Latin (bundled, no font CDN). The colours are
+variables at the top of `src/index.css`; components use only their names (`bg-surface`, `text-muted`,
+`bg-turmeric`), so both themes come from one place. `.on-leaf` and `.bill` swap the same variables for
+everything inside them.
+
+Motion is CSS only and follows the order: messages rise from the input, the lamp steams while Genie
+works, tool chips pop in, the bill prints and is stamped "Order placed", a light runs along the next
+stretch of the road, and a delivery seen live gets confetti. Reopened chats just appear. All of it is
+switched off by "reduce motion".
 
 ## Scripts
 

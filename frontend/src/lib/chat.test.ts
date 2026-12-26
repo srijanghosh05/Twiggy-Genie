@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  activePreview, applyEvent, assistantMessage, endInterrupted, fromHistory, plainText,
+  activePreview, applyEvent, assistantMessage, endInterrupted, fromHistory, orderedPreviews, plainText,
   type AssistantMessage, type ChatMessage,
 } from './chat'
 import type { GenieEvent, StoredMessage } from './genieTypes'
@@ -128,5 +128,18 @@ describe('activePreview / plainText', () => {
     const msgs: ChatMessage[] = [a, b]
     expect(activePreview(msgs)).toEqual({ key: `${b.key}:1`, preview: expect.objectContaining({ total: 300 }) })
     expect(plainText(b)).toBe('Total ₹270')
+  })
+})
+
+describe('orderedPreviews', () => {
+  it('marks only the latest preview before each order', () => {
+    const preview = { kind: 'preview' as const, preview: PREVIEW }
+    const msg = (key: string, blocks: AssistantMessage['blocks']): ChatMessage => ({ role: 'assistant', key, blocks, streaming: false })
+    const chat = [
+      msg('a', [preview]), msg('b', [{ kind: 'text', text: 'Updated.' }, preview]),
+      msg('c', [{ kind: 'order', orderId: 'O1' }]), msg('d', [preview]),
+    ]
+    expect([...orderedPreviews(chat)]).toEqual(['b:1'])
+    expect(orderedPreviews(chat.slice(0, 2)).size).toBe(0)
   })
 })
