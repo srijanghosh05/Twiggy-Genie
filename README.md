@@ -15,7 +15,7 @@ How the pieces fit together, and how it's deployed: [ARCHITECTURE.md](ARCHITECTU
 | M2 Commerce API | Dish-aware search (cuisine, veg, price, whole-order budget, rating, ETA = prep + distance-based travel), menus, one cart per user, closed restaurants refused, simulated lifecycle PLACED → DELIVERED with cancel. See [ARCHITECTURE.md → Order lifecycle](ARCHITECTURE.md#order-lifecycle). |
 | M3 MCP server | 13 tools with typed input and output schemas, per-user bearer auth, tested in-process with the MCP SDK client, with setup steps for Claude Code and MCP Inspector; `place_order` needs a valid, unexpired confirmation id from `preview_order`. See [Connect over MCP](#connect-over-mcp). |
 | M4 Genie agent | Gemini over our own `/mcp`: multi-turn ("make it two"), one clarifying question when vague, preview card and an explicit yes before every order. See [docs/agent.md](docs/agent.md). |
-| M5 Guardrails in code | Diet and allergen checks on every cart change (fail closed), the ₹2000 second confirmation, restaurant text returned only as untrusted data,a budget the user states is enforced in code for both preview and order, and Genie's confirmation gate. See [ARCHITECTURE.md → Guardrails live in code](ARCHITECTURE.md#guardrails-live-in-code). |
+| M5 Guardrails in code | Diet and allergen checks on every cart change (fail closed), the ₹2000 second confirmation, restaurant text returned only as untrusted data, a budget the user states is enforced in code for both preview and order, and Genie's confirmation gate. See [ARCHITECTURE.md → Guardrails live in code](ARCHITECTURE.md#guardrails-live-in-code). |
 | M6 Evals | `scripts/eval_intents.py` runs all 40 intents end to end with a simulated user and reports success, violations, tool calls, latency and cost. See [Evals](#evals). |
 | G1 Streaming + tool trace | Replies stream over SSE, with every tool call and result shown as it happens. See [docs/agent.md → API](docs/agent.md#api). |
 | G2 Preference memory | **Not done.** |
@@ -31,6 +31,32 @@ How the pieces fit together, and how it's deployed: [ARCHITECTURE.md](ARCHITECTU
 - Neither Run 3 nor Run 3b is a full run; a full 40-intent run with the final gate hasn't been done yet. Details in [Evals](#evals).
 
 **Walkthrough topics:** why the confirmation id lives in code ([ARCHITECTURE.md](ARCHITECTURE.md#two-step-ordering-and-why-the-confirmation-id-lives-in-code), [docs/agent.md](docs/agent.md#why-the-gate-is-in-code)) · ask vs act ([docs/agent.md](docs/agent.md#ask-vs-act)) · an eval failure we fixed, intent 34 ([failure 6](#failures-and-what-we-changed)).
+
+## Test logins
+
+Web app demo accounts (shared; anyone can use them, so carts and orders may change):
+
+| Email | Password | Profile |
+|---|---|---|
+| demo.veg@twiggygenie.test | TwiggyDemo2026 | Veg, peanut allergy, Bengaluru, ₹500 budget |
+| demo.nonveg@twiggygenie.test | TwiggyDemo2026 | Non-veg, shellfish allergy, Chennai, ₹600 budget |
+
+For a fresh user with any profile, sign up, or use `POST /api/eval/token` for an MCP token (see [Try it](#try-it)).
+
+## AI usage log
+
+How AI tools were used to build this, and where a human made the call:
+
+- **Claude (claude.ai chat):** planning and design (architecture, MCP tool design, the confirmation gate, deployment), writing the build prompts for each step, reviewing every plan, diff and eval report before approving it, and the AWS/Caddy/DuckDNS deployment steps.
+- **Claude Code (in the Antigravity IDE):** wrote the code, tests and docs from those prompts, ran pytest/Vitest/Playwright, the smoke tests and the eval runs, and reported results.
+- **Gemini 3.5 Flash-Lite:** the runtime LLM behind Genie (not used to write code).
+- **Human decisions and checks:** choosing the stack and features (editable cart, SSE tracking, profile editing, voice, dark theme), approving or changing each plan, testing in the browser and in MCP Inspector/Claude Code as a real client, deployment, and deciding what to fix after each eval run.
+- **Places where review changed the AI's output:**
+  - Tool names and the `/api/eval/token` contract were corrected against the organiser's brief before the MCP server was built.
+  - A "missing" safety check that Claude Code proposed to add already existed (`place_order` re-checks diet/allergens); it was verified in the code and only a test was added.
+  - Budget handling was moved from prompt arithmetic into code (`max_total`, then the stated-budget gate) after eval failures (₹302 vs ₹300; intent 34).
+  - Eval checks were not loosened after seeing failures (intent 4), and runs are reported as full or targeted, never mixed.
+  - Found during review: a missing `JWT_SECRET` in `.env` (the app now refuses to start with a weak secret), a flaky timing test (fixed with a fake clock), and a race when creating carts.
 
 ## Try it
 
