@@ -548,3 +548,117 @@ def test_high_value_warning_lost_to_outage_is_asked_again(genie):
     llm.script(place, say("Placed."))
     ev = send(client, u, cid, "yes")
     assert of(ev, "gate_blocked") == [] and orders() == 1
+
+
+# ---------- stated budget (gate rule 4) ----------
+
+def _dish_over(limit):
+    """A safe open dish whose single-item total (price + ₹30 delivery) is above `limit`, under ₹2000."""
+    return find_dish(lambda d, r: r.is_open and d.veg_type == "veg" and not d.allergens and limit < d.price + 30 <= 400)
+
+
+def test_intent_34_replay_order_over_stated_budget_is_blocked_until_raised(genie):
+    """Run 2, intent 34: "under 150", a neutral answer, then a ₹214-style preview and "yes"."""
+    client, llm = genie()
+    u = make_user(client)
+    d = _dish_over(150)
+    total = d.price + 30
+    cid = new_conv(client, u)
+    llm.script(say("Nothing fits under ₹150. Would South Indian work?"))
+    send(client, u, cid, "a dessert under 150")
+    start_order(llm, d.id)
+    send(client, u, cid, "anything you recommend is fine")
+
+    place = calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)}))
+    llm.script(place, say(f"That's ₹{total}, over your ₹150 budget. Raise it?"))
+    ev = send(client, u, cid, "yes")
+    blocked = of(ev, "gate_blocked")
+    assert blocked and f"Total ₹{total} is over the ₹150 budget the user stated" in blocked[0]["reason"]
+    res = of(ev, "tool_result")[0]
+    assert res["name"] == "place_order" and res["ok"] is False and res["error_code"] == "GATE_BLOCKED"
+    assert of(ev, "order_placed") == [] and orders() == 0
+    seen = responses(llm.requests[-1][0])[-1]          # the model is told why
+    assert seen["code"] == "GATE_BLOCKED" and "ask whether to raise it" in seen["error"]
+
+    llm.script(place, say("Placed."))                  # the user raises the budget: allowed
+    ev = send(client, u, cid, f"ok, up to {total} is fine")
+    assert of(ev, "gate_blocked") == [] and of(ev, "tool_result")[0]["ok"] and orders() == 1
+
+
+def test_make_it_two_over_stated_budget_is_blocked(genie):
+    client, llm = genie()
+    u = make_user(client)
+    d = find_dish(lambda d, r: r.is_open and d.veg_type == "veg" and not d.allergens and 140 <= d.price <= 260)
+    budget = d.price + 30                              # one fits exactly, two don't
+    cid = new_conv(client, u)
+    start_order(llm, d.id)
+    send(client, u, cid, f"one {d.name} under {budget}")
+    llm.script(calls(("update_cart_item", {"dish_id": d.id, "qty": 2})),
+               calls(("preview_order", {})), say("Now 2. Shall I place it?"))
+    send(client, u, cid, "make it two")
+
+    llm.script(calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)})), say("That's over budget."))
+    ev = send(client, u, cid, "yes")
+    assert of(ev, "gate_blocked") and f"over the ₹{budget} budget" in of(ev, "gate_blocked")[0]["reason"]
+    assert orders() == 0
+
+
+def test_profile_budget_alone_does_not_block_but_high_value_still_needs_two_yeses(genie):
+    """Intent 5 shape: a ₹400 profile budget, never typed by the user. The preview says
+    over_budget (a soft default the model raises); only the ₹2000 rule blocks."""
+    client, llm = genie()
+    u = make_user(client)
+    assert client.patch("/auth/me", headers=h(u), json={"default_budget": 400}).status_code == 200
+    d = find_dish(lambda d, r: r.is_open and d.veg_type == "veg" and not d.allergens and 200 <= d.price <= 400)
+    qty = 2000 // d.price + 1
+    cid = new_conv(client, u)
+    start_order(llm, d.id, qty)
+    ev = send(client, u, cid, f"order {qty} {d.name} for the office")
+    assert of(ev, "preview")[0]["preview"]["over_budget"] is True
+
+    place = calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)}))
+    llm.script(place, say("That's above ₹2000. Are you sure?"))
+    ev = send(client, u, cid, "yes")
+    blocked = of(ev, "gate_blocked")
+    assert blocked and "above ₹2000" in blocked[0]["reason"] and "budget the user stated" not in blocked[0]["reason"]
+    llm.script(place, say("Placed."))
+    ev = send(client, u, cid, "yes, place the order")
+    assert of(ev, "gate_blocked") == [] and orders() == 1
+
+
+def test_budget_gate_switched_off_lets_the_intent_34_replay_through(genie, monkeypatch):
+    """Control: without the budget rule the same script orders, so the rule is what blocks it."""
+    from app.agent import gate
+    monkeypatch.setattr(gate, "stated_budget", lambda messages: None)
+    client, llm = genie()
+    u = make_user(client)
+    cid = new_conv(client, u)
+    start_order(llm, _dish_over(150).id)
+    send(client, u, cid, "a dessert under 150")
+    llm.script(calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)})), say("Placed."))
+    ev = send(client, u, cid, "yes")
+    assert of(ev, "gate_blocked") == [] and orders() == 1
+
+
+def test_budget_from_an_earlier_order_does_not_block_the_next_one(genie):
+    """"under N" → order placed → "now a <dish>" above N in the same chat → allowed."""
+    client, llm = genie()
+    u = make_user(client)
+    cheap = find_dish(lambda d, r: r.is_open and d.veg_type == "veg" and d.price <= 150)  # user has no allergies
+    budget = cheap.price + 30                          # the first order fits exactly
+    dearer = _dish_over(budget)
+    cid = new_conv(client, u)
+    place = calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)}))
+
+    start_order(llm, cheap.id)
+    send(client, u, cid, f"a snack under {budget}")
+    llm.script(place, say("Placed."))
+    send(client, u, cid, "yes")
+    assert orders() == 1
+
+    start_order(llm, dearer.id)
+    send(client, u, cid, f"now a {dearer.name}")
+    llm.script(place, say("Placed."))
+    ev = send(client, u, cid, "yes")
+    assert of(ev, "gate_blocked") == [] and orders() == 2
+    assert dearer.price + 30 > budget

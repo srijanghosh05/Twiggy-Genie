@@ -9,11 +9,14 @@ A place_order call is allowed only if all hold:
      cart change (or placed order) after it;
   2. the call's confirmation_id is that preview's id;
   3. the latest user message came after the preview and is an explicit yes;
-  4. for a high-value preview, the gate has already blocked once to have the total
+  4. the preview's total is within the latest budget the user stated in their own
+     messages ("under 150", "up to 250 is fine", ...), if they stated one. The
+     profile budget is not enforced here: it stays a soft default (over_budget);
+  5. for a high-value preview, the gate has already blocked once to have the total
      stated, the model then actually told the user (a model message with text was
      stored after the block, not a busy/timeout notice), and the user said yes again
      in a later turn.
-confirm_high_value is decided here (true only when 4 passed), never by the model.
+confirm_high_value is decided here (true only when 5 passed), never by the model.
 
 An identical re-preview (same items, qty, unit prices and total, no successful cart
 change in between) is the same preview: it keeps the turn it was first shown in and
@@ -26,6 +29,7 @@ from dataclasses import dataclass
 CART_CHANGING_TOOLS = frozenset({"add_to_cart", "update_cart_item", "remove_from_cart", "clear_cart"})
 GATE_CODE = "GATE_BLOCKED"
 HIGH_VALUE_KIND = "high_value"
+BUDGET_KIND = "budget"
 # Model messages the loop writes itself (busy, timeout, tool limit) carry this key;
 # they never count as the model having told the user anything.
 NOTICE_KEY = "notice"
@@ -59,6 +63,62 @@ def is_affirmation(text: str) -> bool:
     if any(_has_phrase(words, neg) for neg in NEGATIONS):
         return False
     return any(_has_phrase(words, yes) for yes in YES_PHRASES)
+
+
+# ---------- budgets stated by the user ----------
+
+_RUPEE = r"(?:₹|rs\.?|inr|rupees?)?"
+_AMOUNT = r"(\d{1,3}(?:,\d{3})+|\d+)\b"
+# A number followed by one of these is a time, a count or a quantity, not money.
+_NOT_MONEY = (r"(?!\s*(?:min|mins|minutes?|hrs?|hours?|km|kms|people|persons?|ppl|pax|items?|"
+              r"pieces?|pcs|plates?|portions?|servings?|kg|g|gm|grams?|ml|litres?|%|percent|stars?))")
+_LIMIT_WORDS = (r"under|below|within|less\s+than|lesser\s+than|cheaper\s+than|no\s+more\s+than|"
+                r"not\s+more\s+than|at\s+most|max(?:imum)?|up\s*to|upto|budget(?:\s+(?:of|is))?")
+_BEFORE = re.compile(rf"\b(?:{_LIMIT_WORDS})\s*:?\s*{_RUPEE}\s*{_AMOUNT}{_NOT_MONEY}", re.I)
+_AFTER = re.compile(rf"{_RUPEE}\s*{_AMOUNT}\s*(?:₹|rs\.?|rupees?|/-)?\s*"
+                    rf"(?:max(?:imum)?|budget|or\s+less|tops)\b", re.I)
+_LIFT = re.compile(r"\b(?:no|any|forget(?:\s+the)?|ignore(?:\s+the)?)\s+(?:budget|price\s+limit)\b|"
+                   r"\b(?:budget|price)\s+(?:does\s*n.?t|doesnt|dont|don.?t)\s+matter\b", re.I)
+MIN_BUDGET = 30  # below the delivery fee a number can't be an order budget ("max 2", "under 5")
+
+
+def parse_budget(text: str) -> int | None | bool:
+    """The budget stated in one user message: the last amount after "under", "below",
+    "within", "less than", "max", "budget", "up to" (or before "max", "budget", "or
+    less"), with optional ₹/rs/rupees. None if the message states no budget, False if
+    it lifts the budget ("no budget", "budget doesn't matter")."""
+    text = text or ""
+    found: list[tuple[int, int]] = []
+    for rx in (_BEFORE, _AFTER):
+        for m in rx.finditer(text):
+            value = int(m.group(1).replace(",", ""))
+            if value >= MIN_BUDGET:
+                found.append((m.start(), value))
+    lift = _LIFT.search(text)
+    if lift and (not found or lift.start() > max(found)[0]):
+        return False
+    return max(found)[1] if found else None
+
+
+def stated_budget(messages: list[dict]) -> int | None:
+    """The latest budget the user stated in their own messages for the current order,
+    or None. Only messages after the last successful place_order count, so a budget for
+    an earlier order doesn't block a later one in the same chat. A later message
+    overrides an earlier one, so the user can raise (or lift) it."""
+    budget: int | None = None
+    for m in messages:
+        if m["role"] == "tool":
+            if any(r.get("ok") and r.get("name") == "place_order" for r in m["content"].get("results", [])):
+                budget = None  # that order is done; its budget goes with it
+            continue
+        if m["role"] != "user":
+            continue
+        parsed = parse_budget(m["content"].get("text", ""))
+        if parsed is False:
+            budget = None
+        elif parsed is not None:
+            budget = parsed
+    return budget
 
 
 @dataclass
@@ -134,6 +194,12 @@ def check_place_order(messages: list[dict], args: dict, high_value_threshold: in
         return Decision(False, reason="No current preview (or the cart changed since). Call preview_order, then " + wait)
     if args.get("confirmation_id") != preview.confirmation_id:
         return Decision(False, reason="That confirmation_id is not the latest preview in this conversation. " + wait)
+    budget = stated_budget(messages)
+    if budget is not None and preview.total > budget:
+        return Decision(False, kind=BUDGET_KIND, reason=(
+            f"Total ₹{preview.total} is over the ₹{budget} budget the user stated; tell them and ask "
+            f"whether to raise it. Only a new amount from the user (\"up to 250 is fine\") or \"no "
+            f"budget\" lifts it; until then, don't order."))
     if turn <= preview.turn:
         return Decision(False, reason="The user hasn't replied to this preview yet. " + wait)
     if not is_affirmation(latest_user):

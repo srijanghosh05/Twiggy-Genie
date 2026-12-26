@@ -43,8 +43,9 @@ class SearchResult(BaseModel):
     note: str = UNTRUSTED_NOTE
     restaurants: list[RestaurantSummary]
     available_cuisines: list[str] | None = Field(None, description=(
-        "Only when nothing matched: the cuisines this city does have for this user "
-        "(open, with at least one safe dish). Search by one of these instead of guessing dish names."))
+        "Only when nothing matched: the cuisines this city has for this user within the same "
+        "budget, price, veg, ETA and rating limits (open, at least one safe dish that fits). "
+        "Search by one of these instead of guessing names. Empty: nothing in the city fits those limits."))
 
 
 class RestaurantInfo(BaseModel):

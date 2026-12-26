@@ -167,11 +167,19 @@ def search_restaurants(
     return out[: max(1, min(limit, MAX_LIMIT))]
 
 
-def available_cuisines(db: Session, user: User, *, city: str | None = None) -> list[str]:
-    """Cuisines of the open restaurants in the city (default: the user's) that have at
-    least one dish this user can eat. Returned with an empty search so the agent can
-    say what is available instead of guessing dish names."""
-    found = search_restaurants(db, user, city=city, limit=MAX_LIMIT)
+def available_cuisines(
+    db: Session, user: User, *, city: str | None = None, veg_only: bool = False,
+    max_price: int | None = None, max_total: int | None = None, qty: int = 1,
+    max_eta_minutes: int | None = None, min_rating: float | None = None,
+) -> list[str]:
+    """Cuisines of the open restaurants in the city (default: the user's) with at least
+    one dish this user can eat that also meets the failed search's hard limits (budget,
+    price, veg, ETA, rating). Only the name and cuisine are dropped. Returned with an
+    empty search so the agent says what is available instead of guessing names; an
+    empty list means nothing in the city fits those limits."""
+    found = search_restaurants(db, user, city=city, veg_only=veg_only, max_price=max_price,
+                               max_total=max_total, qty=qty, max_eta_minutes=max_eta_minutes,
+                               min_rating=min_rating, limit=MAX_LIMIT)
     return sorted({r["cuisine"] for r in found})
 
 

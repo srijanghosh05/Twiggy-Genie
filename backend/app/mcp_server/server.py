@@ -131,7 +131,8 @@ def build_mcp_server() -> MCPServer:
         diet and allergens. ETA = dish prep time + travel time to the user.
         When query matches a dish name, matching_dishes lists those dishes, including ones
         the user can't have (safe_for_me false, blocked_reasons): explain, don't add them.
-        When nothing matches, available_cuisines lists the cuisines this city does have."""
+        When nothing matches, available_cuisines lists the cuisines this city has within the
+        same budget/price/veg/ETA/rating limits (empty: nothing in the city fits them)."""
         with _session(ctx) as (db, user):
             found = catalog.search_restaurants(
                 db, user, city=city, cuisine=cuisine, q=query, open_only=open_only,
@@ -139,9 +140,10 @@ def build_mcp_server() -> MCPServer:
                 max_eta_minutes=max_eta_minutes, min_spice=min_spice, qty=qty, max_total=max_total,
                 sort_by=sort_by, limit=limit,
             )
-            if not found:  # tell the agent what the city does have, so it stops guessing
-                return SearchResult(restaurants=[],
-                                    available_cuisines=catalog.available_cuisines(db, user, city=city))
+            if not found:  # what the city does have within the same limits, so it stops guessing
+                return SearchResult(restaurants=[], available_cuisines=catalog.available_cuisines(
+                    db, user, city=city, veg_only=veg_only, max_price=max_price, max_total=max_total,
+                    qty=qty, max_eta_minutes=max_eta_minutes, min_rating=min_rating))
             return SearchResult(restaurants=[_untrusted(r) for r in found])
 
     @mcp.tool(annotations=READ_ONLY)
