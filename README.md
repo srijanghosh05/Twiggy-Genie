@@ -6,6 +6,32 @@ Order food from any AI assistant over MCP. Built for India AI Open, Round 2.
 
 How the pieces fit together, and how it's deployed: [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## What's built
+
+| Brief | What we built |
+|---|---|
+| Required contract | `POST /api/eval/token` returns a bearer token for a fresh user with the given profile; MCP at `/mcp` with all 8 required tools (plus 5 extras). See [Try it](#try-it) and [Connect over MCP](#connect-over-mcp). |
+| M1 Auth and profile | Email/password signup and login (bcrypt, JWT); profile with address, city, diet, allergens and default budget; every cart, confirmation and order is filtered by user. See [ARCHITECTURE.md → Auth and isolation](ARCHITECTURE.md#auth-and-isolation). |
+| M2 Commerce API | Dish-aware search (cuisine, veg, price, whole-order budget, rating, ETA = prep + distance-based travel), menus, one cart per user, closed restaurants refused, simulated lifecycle PLACED → DELIVERED with cancel. See [ARCHITECTURE.md → Order lifecycle](ARCHITECTURE.md#order-lifecycle). |
+| M3 MCP server | 13 tools with typed input and output schemas, per-user bearer auth, tested in-process with the MCP SDK client, with setup steps for Claude Code and MCP Inspector; `place_order` needs a valid, unexpired confirmation id from `preview_order`. See [Connect over MCP](#connect-over-mcp). |
+| M4 Genie agent | Gemini over our own `/mcp`: multi-turn ("make it two"), one clarifying question when vague, preview card and an explicit yes before every order. See [docs/agent.md](docs/agent.md). |
+| M5 Guardrails in code | Diet and allergen checks on every cart change (fail closed), the ₹2000 second confirmation, restaurant text returned only as untrusted data, and Genie's confirmation gate. See [ARCHITECTURE.md → Guardrails live in code](ARCHITECTURE.md#guardrails-live-in-code). |
+| M6 Evals | `scripts/eval_intents.py` runs all 40 intents end to end with a simulated user and reports success, violations, tool calls, latency and cost. See [Evals](#evals). |
+| G1 Streaming + tool trace | Replies stream over SSE, with every tool call and result shown as it happens. See [docs/agent.md → API](docs/agent.md#api). |
+| G2 Preference memory | **Not done.** |
+| G3 Live order tracking | Order status pushed into the chat and order pages over SSE (`GET /orders/{id}/events`). See [ARCHITECTURE.md → Web app](ARCHITECTURE.md#web-app). |
+| Bonus | Voice input and read-aloud (Web Speech API, en-IN, [`useSpeech.ts`](frontend/src/hooks/useSpeech.ts)); time-of-day starter suggestions ([`starters.ts`](frontend/src/lib/starters.ts)); Hinglish confirmations such as "haan" and "kar do" ([`gate.py`](backend/app/agent/gate.py)). |
+
+## Results at a glance
+
+- **[Run 2](#run-2-after-fixes) (full eval, 40 intents):** 39/40 task success, but **2 budget violations in intent 34**: "a dessert under 150" got a ₹214 preview, and the order was placed.
+- **The fix ([failure 6](#failures-and-what-we-changed)):** a budget the user states ("under 150") is now enforced in code. Genie's gate blocks both `preview_order` and `place_order` above it, for the current order only. The profile budget stays a soft `over_budget` warning.
+- **[Run 3](#run-3-targeted-after-fix-6) (12-intent subset, gate blocking orders only):** 11/12, 1 violation (intent 34 still previewed ₹214), and **0 orders over a stated budget**.
+- **[Run 3b](#run-3b-3-intent-check-after-the-preview-block) (3-intent check, gate blocking previews too):** 3/3, **0 violations**: no preview and no order over a stated budget.
+- Neither Run 3 nor Run 3b is a full run; a full 40-intent run with the final gate hasn't been done yet. Details in [Evals](#evals).
+
+**Walkthrough topics:** why the confirmation id lives in code ([ARCHITECTURE.md](ARCHITECTURE.md#two-step-ordering-and-why-the-confirmation-id-lives-in-code), [docs/agent.md](docs/agent.md#why-the-gate-is-in-code)) · ask vs act ([docs/agent.md](docs/agent.md#ask-vs-act)) · an eval failure we fixed, intent 34 ([failure 6](#failures-and-what-we-changed)).
+
 ## Try it
 
 **Web app:** open https://twiggygenie-sri.duckdns.org, sign up, and ask Genie for food ("something spicy under 300 that arrives in 30 minutes"). You see every tool call it makes, a preview card before each order, the cart, and live tracking once an order is placed.
