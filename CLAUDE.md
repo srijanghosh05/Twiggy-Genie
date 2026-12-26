@@ -193,7 +193,7 @@ The eval script must run at least 25 intents end to end and write results to `ev
 - Constraint violations (diet, allergen, budget, confirmation) are checked on every intent, whatever its expect keys.
 - Pacing: 5 s per estimated model call (tool calls + 1), about 12/min. A MODEL_UNAVAILABLE turn is resent once after 20 s and counted as an outage; if it fails again the intent is marked `outage`, left out of the success rate, and re-run by `--resume`.
 - Output: `eval/results/run-<ts>.jsonl` (one record per intent, appended as it goes, gitignored), `eval/results/summary-<ts>.md` (kept) and the throwaway backend's log `eval/results/server-<ts>.log` (gitignored by `*.log`).
-- Run 1 (2026-12-25, before the empty-search / retry / one-sentence-question fixes): 30/34, 0 violations, quota ran out at intent 34. Run 2 (after the fixes) is still to do; see the README.
+- Run 1 (2026-12-25, before the empty-search / retry / one-sentence-question fixes): 30/34, 0 violations, quota ran out at intent 34. Run 2 (2026-12-26, after the fixes): 39/40, but 2 budget violations in intent 34 (₹214 ordered for "under 150"): `available_cuisines` ignores the failed search's budget and the "anything is fine → first offered option" prompt rule let the model drop `max_total`. Proposed fix (not done): compute `available_cuisines` with the hard filters; prompt rule that a neutral answer never relaxes a stated budget. See README → Failures 6.
 
 ## Conventions
 
@@ -217,4 +217,4 @@ The eval script must run at least 25 intents end to end and write results to `ev
 
 Done: config, DB layer, models, seed, diet/allergen rules, ETA, `app/main.py` (CORS, /health, DomainError handler), email/password auth with JWT, catalog, cart, two-step ordering with high-value confirmation, organiser's 5-stage order lifecycle with cancellation, dish-aware search filters, `non-veg` diet alias, cart-creation race fix, `POST /api/eval/token`, MCP server at `/mcp` (13 tools, typed schemas, bearer auth), Gemini LLM client plumbing (`app/llm/gemini.py`), JWT_SECRET startup check, Genie agent backend (MCP tool loop, confirmation gate, SSE API, conversations, outside-change notes, order-events SSE), 421 passing backend tests, Neon cold-start resilience (connect retry, DB_UNAVAILABLE 503, INTERNAL 500, `/health/db`). Frontend: auth, profile, the Genie screen, My orders and order detail (61 Vitest tests, 4 Playwright browser tests). Docs: README, `frontend/README.md`, `ARCHITECTURE.md`, `docs/agent.md`.
 Eval script (M6) done: `scripts/eval_intents.py`, results in the README.
-Deployed: https://twiggygenie-sri.duckdns.org (see ARCHITECTURE.md → Deployment). To do: eval Run 2 (after fixes).
+Deployed: https://twiggygenie-sri.duckdns.org (see ARCHITECTURE.md → Deployment). To do: fix README failure 6 (intent 34 budget regression), then re-run the eval.
