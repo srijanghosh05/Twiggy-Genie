@@ -18,6 +18,9 @@ A place_order call is allowed only if all hold:
      in a later turn.
 confirm_high_value is decided here (true only when 5 passed), never by the model.
 
+preview_order is checked too (check_preview): a cart total above the stated budget is
+blocked before MCP, so the model never gets a confirmation for it.
+
 An identical re-preview (same items, qty, unit prices and total, no successful cart
 change in between) is the same preview: it keeps the turn it was first shown in and
 its high-value warning state, but place_order must use the newest confirmation_id.
@@ -185,6 +188,19 @@ def _scan(messages: list[dict]) -> tuple[_Preview | None, int, str]:
                       and r.get("gate_kind") == HIGH_VALUE_KIND and preview is not None):
                     preview.high_value_blocked = True
     return preview, turn, latest_user
+
+
+def check_preview(messages: list[dict], cart_total: int | None) -> Decision:
+    """preview_order is allowed unless the cart total is above the budget the user stated
+    for the current order (stated_budget). Blocking here means no confirmation reaches the
+    model and no preview card reaches the UI. The profile budget is never enforced (the
+    preview reports it as over_budget)."""
+    budget = stated_budget(messages)
+    if budget is None or cart_total is None or cart_total <= budget:
+        return Decision(True)
+    return Decision(False, kind=BUDGET_KIND, reason=(
+        f"The cart total ₹{cart_total} is over the ₹{budget} budget the user stated. Tell them, and ask "
+        f"for a new amount or to change the cart. A neutral reply like 'anything is fine' is not a new budget."))
 
 
 def check_place_order(messages: list[dict], args: dict, high_value_threshold: int = 2000) -> Decision:

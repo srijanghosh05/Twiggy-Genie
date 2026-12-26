@@ -276,9 +276,26 @@ async def run_turn(*, app, user_id: str, token: str, conversation_id: str, text:
                     gate_kind = ""
                     args = dict(fc.args or {})
                     outcome: ToolOutcome | None = None
+                    so_far = history + [{"role": "tool", "content": {"results": results}}]
+                    budget_check = fc.name == "preview_order" and gate.stated_budget(so_far) is not None
+                    if budget_check:
+                        # A stated budget: check the cart total before preview_order reaches MCP
+                        # (housekeeping read, not counted as a tool call).
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError
+                        with anyio.fail_after(remaining):
+                            cart = await link.call("view_cart", {})
+                        if cart.ok:
+                            budget_check = False   # checked here; no need to check the result
+                            decision = gate.check_preview(so_far, (cart.result or {}).get("total"))
+                            if not decision.allowed:
+                                gate_kind = decision.kind
+                                yield "gate_blocked", {"reason": decision.reason}
+                                outcome = ToolOutcome(ok=False, error_code=gate.GATE_CODE,
+                                                      error=f"{gate.GATE_CODE}: {decision.reason}")
                     if fc.name == "place_order":
                         # The gate decides; a blocked call never reaches MCP.
-                        so_far = history + [{"role": "tool", "content": {"results": results}}]
                         decision = gate.check_place_order(so_far, args, s.high_value_threshold)
                         if decision.allowed:
                             args["confirm_high_value"] = decision.confirm_high_value
@@ -293,6 +310,15 @@ async def run_turn(*, app, user_id: str, token: str, conversation_id: str, text:
                             raise TimeoutError
                         with anyio.fail_after(remaining):
                             outcome = await link.call(fc.name, args)
+                        if budget_check and outcome.ok:
+                            # view_cart failed above: check the preview's own total instead and
+                            # withhold it (its confirmation id never reaches the model).
+                            decision = gate.check_preview(so_far, (outcome.result or {}).get("total"))
+                            if not decision.allowed:
+                                gate_kind = decision.kind
+                                yield "gate_blocked", {"reason": decision.reason}
+                                outcome = ToolOutcome(ok=False, error_code=gate.GATE_CODE,
+                                                      error=f"{gate.GATE_CODE}: {decision.reason}")
 
                     results.append(_record(fc.id, fc.name, outcome, gate_kind))
                     event = {"id": call_id, "name": fc.name, "ok": outcome.ok,

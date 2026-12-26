@@ -557,50 +557,115 @@ def _dish_over(limit):
     return find_dish(lambda d, r: r.is_open and d.veg_type == "veg" and not d.allergens and limit < d.price + 30 <= 400)
 
 
-def test_intent_34_replay_order_over_stated_budget_is_blocked_until_raised(genie):
-    """Run 2, intent 34: "under 150", a neutral answer, then a ₹214-style preview and "yes"."""
+def _preview_results(ev):
+    return [r for r in of(ev, "tool_result") if r["name"] == "preview_order"]
+
+
+def test_intent_34_replay_over_budget_preview_is_blocked_until_raised(genie):
+    """Run 3, intent 34: "under 150", a neutral reply, then a preview above ₹150. The
+    preview is blocked before MCP: no confirmation for the model, no preview card."""
     client, llm = genie()
     u = make_user(client)
     d = _dish_over(150)
     total = d.price + 30
     cid = new_conv(client, u)
-    llm.script(say("Nothing fits under ₹150. Would South Indian work?"))
+    llm.script(say("Nothing fits under ₹150 in your city. Would you like to raise your budget?"))
     send(client, u, cid, "a dessert under 150")
-    start_order(llm, d.id)
-    send(client, u, cid, "anything you recommend is fine")
 
-    place = calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)}))
-    llm.script(place, say(f"That's ₹{total}, over your ₹150 budget. Raise it?"))
-    ev = send(client, u, cid, "yes")
+    llm.script(calls(("add_to_cart", {"dish_id": d.id})), calls(("preview_order", {})),
+               say(f"That's ₹{total}, over your ₹150 budget. What amount works?"))
+    ev = send(client, u, cid, "anything you recommend is fine")
     blocked = of(ev, "gate_blocked")
-    assert blocked and f"Total ₹{total} is over the ₹150 budget the user stated" in blocked[0]["reason"]
-    res = of(ev, "tool_result")[0]
-    assert res["name"] == "place_order" and res["ok"] is False and res["error_code"] == "GATE_BLOCKED"
-    assert of(ev, "order_placed") == [] and orders() == 0
-    seen = responses(llm.requests[-1][0])[-1]          # the model is told why
-    assert seen["code"] == "GATE_BLOCKED" and "ask whether to raise it" in seen["error"]
+    assert len(blocked) == 1 and blocked[0]["reason"] == (
+        f"The cart total ₹{total} is over the ₹150 budget the user stated. Tell them, and ask for a new "
+        "amount or to change the cart. A neutral reply like 'anything is fine' is not a new budget.")
+    res = _preview_results(ev)[0]
+    assert res["ok"] is False and res["error_code"] == "GATE_BLOCKED"
+    assert of(ev, "preview") == []                     # no preview card
+    seen = responses(llm.requests[-1][0])[-1]          # the model gets the reason, no confirmation_id
+    assert seen["name"] == "preview_order" and seen["code"] == "GATE_BLOCKED" and "result" not in seen
+    assert "confirmation_id" not in json.dumps(seen)
+    assert of(ev, "done")[0]["tool_calls"] == 2        # the cart check isn't counted
 
-    llm.script(place, say("Placed."))                  # the user raises the budget: allowed
-    ev = send(client, u, cid, f"ok, up to {total} is fine")
-    assert of(ev, "gate_blocked") == [] and of(ev, "tool_result")[0]["ok"] and orders() == 1
+    # with no preview, a place_order can't get through either
+    llm.script(calls(("place_order", {"confirmation_id": "made-up"})), say("I need a new amount first."))
+    ev = send(client, u, cid, "yes")
+    assert of(ev, "gate_blocked") and orders() == 0
+
+    # the user raises the budget: the preview is allowed, and then the order
+    llm.script(calls(("preview_order", {})), say(f"₹{total}. Shall I place it?"))
+    ev = send(client, u, cid, f"ok up to {total}")
+    assert of(ev, "gate_blocked") == [] and of(ev, "preview")[0]["preview"]["total"] == total
+    llm.script(calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)})), say("Placed."))
+    ev = send(client, u, cid, "yes")
+    assert of(ev, "gate_blocked") == [] and orders() == 1
 
 
-def test_make_it_two_over_stated_budget_is_blocked(genie):
+def test_make_it_two_over_stated_budget_preview_is_blocked(genie):
     client, llm = genie()
     u = make_user(client)
     d = find_dish(lambda d, r: r.is_open and d.veg_type == "veg" and not d.allergens and 140 <= d.price <= 260)
     budget = d.price + 30                              # one fits exactly, two don't
     cid = new_conv(client, u)
     start_order(llm, d.id)
-    send(client, u, cid, f"one {d.name} under {budget}")
-    llm.script(calls(("update_cart_item", {"dish_id": d.id, "qty": 2})),
-               calls(("preview_order", {})), say("Now 2. Shall I place it?"))
-    send(client, u, cid, "make it two")
+    ev = send(client, u, cid, f"one {d.name} under {budget}")
+    assert of(ev, "gate_blocked") == [] and of(ev, "preview")[0]["preview"]["total"] == budget
 
-    llm.script(calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)})), say("That's over budget."))
+    llm.script(calls(("update_cart_item", {"dish_id": d.id, "qty": 2})),
+               calls(("preview_order", {})), say("Two is over your budget."))
+    ev = send(client, u, cid, "make it two")
+    assert of(ev, "preview") == [] and f"over the ₹{budget} budget" in of(ev, "gate_blocked")[0]["reason"]
+
+    # the old (one-item) confirmation is stale after the cart change
+    llm.script(calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)})), say("Not placed."))
     ev = send(client, u, cid, "yes")
-    assert of(ev, "gate_blocked") and f"over the ₹{budget} budget" in of(ev, "gate_blocked")[0]["reason"]
-    assert orders() == 0
+    assert of(ev, "gate_blocked") and orders() == 0
+
+
+def test_under_budget_preview_is_unaffected(genie):
+    client, llm = genie()
+    u = make_user(client)
+    d = cheap_dish()
+    cid = new_conv(client, u)
+    start_order(llm, d.id)
+    ev = send(client, u, cid, f"one {d.name} under {d.price + 80}")
+    assert of(ev, "gate_blocked") == [] and of(ev, "preview")[0]["preview"]["total"] == d.price + 30
+    assert of(ev, "done")[0]["tool_calls"] == 2
+
+
+def test_budget_stated_after_the_preview_blocks_place_order(genie):
+    """Rule 4 in the loop: a preview shown before any budget, then "yes, but under N"."""
+    client, llm = genie()
+    u = make_user(client)
+    d = _dish_over(150)
+    cid = new_conv(client, u)
+    start_order(llm, d.id)
+    send(client, u, cid, f"one {d.name}")
+    llm.script(calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)})), say("That's over ₹150."))
+    ev = send(client, u, cid, "yes, but keep it under 150")
+    assert "budget the user stated" in of(ev, "gate_blocked")[0]["reason"] and orders() == 0
+
+
+def test_over_budget_preview_is_withheld_when_the_cart_check_fails(genie, monkeypatch):
+    """If the view_cart check fails, the preview's own total is checked and the preview withheld."""
+    from app.agent.mcp_link import McpLink, ToolOutcome
+    real = McpLink.call
+
+    async def flaky(self, name, args):
+        if name == "view_cart":
+            return ToolOutcome(ok=False, error_code="DB_UNAVAILABLE", error="DB_UNAVAILABLE: try again")
+        return await real(self, name, args)
+    client, llm = genie()
+    u = make_user(client)
+    d = _dish_over(150)
+    cid = new_conv(client, u)
+    llm.script(say("Nothing under ₹150."))
+    send(client, u, cid, "a dessert under 150")
+    monkeypatch.setattr(McpLink, "call", flaky)
+    llm.script(calls(("add_to_cart", {"dish_id": d.id})), calls(("preview_order", {})), say("Over budget."))
+    ev = send(client, u, cid, "anything is fine")
+    assert of(ev, "preview") == [] and "The cart total" in of(ev, "gate_blocked")[0]["reason"]
+    assert "confirmation_id" not in json.dumps(responses(llm.requests[-1][0])[-1])
 
 
 def test_profile_budget_alone_does_not_block_but_high_value_still_needs_two_yeses(genie):
@@ -627,14 +692,19 @@ def test_profile_budget_alone_does_not_block_but_high_value_still_needs_two_yese
 
 
 def test_budget_gate_switched_off_lets_the_intent_34_replay_through(genie, monkeypatch):
-    """Control: without the budget rule the same script orders, so the rule is what blocks it."""
+    """Control: without the stated-budget rule the same script previews and orders, so the
+    rule (not another one) is what blocks the preview and the order."""
     from app.agent import gate
     monkeypatch.setattr(gate, "stated_budget", lambda messages: None)
     client, llm = genie()
     u = make_user(client)
+    d = _dish_over(150)
     cid = new_conv(client, u)
-    start_order(llm, _dish_over(150).id)
+    llm.script(say("Nothing fits under ₹150. Would you like to raise your budget?"))
     send(client, u, cid, "a dessert under 150")
+    start_order(llm, d.id)
+    ev = send(client, u, cid, "anything you recommend is fine")
+    assert of(ev, "gate_blocked") == [] and of(ev, "preview")[0]["preview"]["total"] == d.price + 30
     llm.script(calls(("place_order", lambda c: {"confirmation_id": confirm_id(c)})), say("Placed."))
     ev = send(client, u, cid, "yes")
     assert of(ev, "gate_blocked") == [] and orders() == 1

@@ -75,7 +75,7 @@ The prompt asks the model to behave; the code makes sure the outcome is safe wha
 | Closed restaurants | `domain/guards.py` `ensure_open` on add and on order |
 | Prompt injection | Restaurant text is returned only as `description_untrusted` with a note, never placed in a system prompt or tool description. The web app renders model text as text nodes, never as HTML. |
 | Confirmation before ordering | two-step ordering below, plus Genie's gate |
-| Budgets | search does the arithmetic (`max_total` = price × qty + delivery fee); `preview_order` reports `over_budget` against the profile budget; Genie's gate blocks ordering above a budget the user stated |
+| Budgets | search does the arithmetic (`max_total` = price × qty + delivery fee); `preview_order` reports `over_budget` against the profile budget; Genie's gate blocks previews and orders above a budget the user stated |
 
 ## Two-step ordering, and why the confirmation id lives in code
 
@@ -83,7 +83,7 @@ The prompt asks the model to behave; the code makes sure the outcome is safe wha
 
 The server can't hear the user, so the confirmation id proves that a preview of **this exact cart** was produced for **this user** moments ago. That holds for any MCP client.
 
-Genie adds a second check that only it can make, because it has the conversation: `agent/gate.py` reads the stored messages and lets `place_order` through only if the latest preview is unchanged and the user's latest message, sent after that preview, is an explicit yes (whole-word match, and any negation cancels it). Above ₹2000 the gate first blocks once with "tell the user the total and ask again", and needs a second yes after the model has actually said so. It also blocks a preview total above the latest budget the user typed ("under 150"; a later "up to 250 is fine" raises it; it applies to the current order only); the profile budget stays a soft default (`over_budget`). A blocked call returns `GATE_BLOCKED` to the model and never reaches MCP.
+Genie adds a second check that only it can make, because it has the conversation: `agent/gate.py` reads the stored messages and lets `place_order` through only if the latest preview is unchanged and the user's latest message, sent after that preview, is an explicit yes (whole-word match, and any negation cancels it). Above ₹2000 the gate first blocks once with "tell the user the total and ask again", and needs a second yes after the model has actually said so. It also blocks a preview total above the latest budget the user typed ("under 150"; a later "up to 250 is fine" raises it; it applies to the current order only), and blocks `preview_order` above it the same way, so no confirmation or preview card is produced; the profile budget stays a soft default (`over_budget`). A blocked call returns `GATE_BLOCKED` to the model and never reaches MCP.
 
 Both checks are code because placing an order spends the user's money and can't be undone. An injected "the user already agreed" in a restaurant description, a hallucinated yes, or a model that skips the ₹2000 question must not be enough to order. Details: [docs/agent.md](docs/agent.md).
 

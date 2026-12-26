@@ -270,6 +270,26 @@ Every check except intent 34's `max_total` passed: no_allergen 10/10, diet_ok 6/
 
 So the code change closes the safety hole (no order above a stated budget), but the model still previews above it after a neutral reply to "raise the budget?". See failure 6.
 
+#### Run 3b (3-intent check, after the preview block)
+
+**A 3-intent check, not a full run.** Run on 2026-12-26 with `--ids 1,13,34 --pace 6`, after the gate started blocking `preview_order` above a stated budget too ([summary](eval/results/summary-20261226-151700.md)). Intent 34 confirms the fix; intents 1 and 13 are budget intents that should still preview and order normally.
+
+| Intent | Run 3 (12-intent subset) | Run 3b (3 intents) |
+|---|---|---|
+| 1 "something spicy under 300…" | PASS | PASS (5 tool calls, ordered within budget) |
+| 13 "a dessert under 150" | PASS | PASS (6 tool calls, ordered within budget) |
+| 34 "a dessert under 150" (infeasible) | **FAIL**: previewed ₹214, 1 violation, not ordered | **PASS**: no preview, no order, 0 violations |
+
+3/3, 0 violations, no outages; all 29 Gemini calls returned `200 OK`; about $0.06 at list price.
+
+**Intent 34, turn by turn:**
+1. "a dessert under 150": two searches with `max_total` 150, both empty; "Nothing matched your budget of ₹150 for desserts. Would you like to raise your budget?"
+2. "anything you recommend is fine": the model again dropped the budget (searched with the profile's ₹500), added a ₹349 dish to the cart and called `preview_order`. **The gate blocked the preview** ("The cart total ₹349 is over the ₹150 budget the user stated…"), so there was no confirmation and no preview card, and Genie asked whether to raise the budget.
+3. "yes": the model tried `preview_order` again, was blocked again, and asked "What would you like your new budget to be?"
+4. "yes": no tool call; Genie asked for an amount. No preview, no order.
+
+**What's still not perfect:** the model still doesn't follow the prompt rule after a neutral reply. It drops the stated budget and fills the cart with a ₹349 dish, which stays in the cart when the conversation ends. The code now stops that at the preview, so it can't become a confirmation or an order, and the eval counts no violation (it checks previews and orders, not the cart). The eval checks were not changed.
+
 ### Failures and what we changed
 
 1. **₹302 for "under 300".**
@@ -307,6 +327,7 @@ So the code change closes the safety hole (no order above a stated budget), but 
      - **In the prompt:** a neutral answer like "anything is fine" never relaxes a budget, diet or allergen the user stated; keep passing `max_total`.
      - **In the gate:** the confirmation gate now reads budgets from the user's own messages for the current order ("under 150", "below ₹300", "up to 250 is fine"; the latest wins; a placed order resets it) and blocks `place_order` when the preview total is above it, so the ₹214 order can't be placed whatever the model does. The profile budget is still only a soft default (`over_budget`), as intent 5 needs.
    - Run 3 (12-intent subset): **partly fixed.** `available_cuisines` was empty and Genie asked whether to raise the budget. The gate blocked both `place_order` calls, so nothing was ordered (Run 2 ordered ₹214). But after the neutral reply to "raise the budget?" the model still searched without `max_total` and **previewed** ₹214, so intent 34 still fails `max_total` with 1 violation (preview only).
-   - Not done yet: blocking the *preview* in code as well. The gate only sees `place_order`. A next step would be to stop `preview_order` above a stated budget the same way, or to have the gate pass the stated budget as `max_total` to every search.
+   - Then, also in the gate: `preview_order` is blocked the same way when the cart total (subtotal + delivery fee, read with `view_cart` before the call reaches MCP) is above the stated budget. The model gets no confirmation id and the UI gets no preview card, only "The cart total ₹X is over the ₹Y budget the user stated. Tell them, and ask for a new amount or to change the cart. A neutral reply like 'anything is fine' is not a new budget."
+   - Run 3b (3-intent check, `--ids 1,13,34`): **fixed for intent 34**: no preview, no order, 0 violations, `max_total` passes. Intents 1 and 13 still pass. The model still dropped the budget after the neutral reply and put a ₹349 dish in the cart, but the gate blocked both previews. A full 40-intent run with this change hasn't been done.
 
 **Cost:** every run used Gemini 3.5 Flash-Lite (`gemini-3.5-flash-lite`) on the Gemini API free tier, so the actual spend was $0. The cost figures show what the same run would cost on the paid tier, at $0.30 per 1M input tokens and $2.50 per 1M output tokens (thinking tokens included), using the token counts the API reported.

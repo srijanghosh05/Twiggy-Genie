@@ -344,3 +344,36 @@ def test_make_it_two_with_no_order_in_between_is_still_blocked():
     assert stated_budget(msgs) == 300
     d = check_place_order(msgs, {"confirmation_id": "c2"})
     assert not d.allowed and d.kind == gate.BUDGET_KIND
+
+
+# ---------- preview_order above a stated budget (check_preview) ----------
+
+from app.agent.gate import check_preview  # noqa: E402
+
+NEUTRAL_34 = [user("a dessert under 150"), model("Nothing under ₹150. Raise the budget?"),
+              user("anything you recommend is fine"), tool(ok("add_to_cart"))]
+
+
+def test_preview_over_stated_budget_is_blocked():
+    d = check_preview(NEUTRAL_34, 214)
+    assert not d.allowed and d.kind == gate.BUDGET_KIND
+    assert d.reason == ("The cart total ₹214 is over the ₹150 budget the user stated. Tell them, and ask for a "
+                        "new amount or to change the cart. A neutral reply like 'anything is fine' is not a new budget.")
+
+
+@pytest.mark.parametrize("msgs,total", [
+    (NEUTRAL_34, 150),                                                   # at the budget
+    (NEUTRAL_34, 120),                                                   # under it
+    (NEUTRAL_34 + [user("ok up to 250")], 214),                          # raised
+    (NEUTRAL_34 + [user("no budget")], 214),                             # lifted
+    ([user("order 10 paneer biryanis for the office")], 2310),           # profile budget only: soft
+    (NEUTRAL_34 + [tool(ok("place_order")), user("now a biryani")], 320),  # earlier order's budget
+    (NEUTRAL_34, None),                                                  # total unknown: MCP decides
+])
+def test_preview_allowed(msgs, total):
+    assert check_preview(msgs, total).allowed
+
+
+def test_preview_check_switched_off_lets_the_over_budget_preview_through(monkeypatch):
+    monkeypatch.setattr(gate, "stated_budget", lambda messages: None)
+    assert check_preview(NEUTRAL_34, 214).allowed
